@@ -4,7 +4,6 @@ namespace App\Services\Channel;
 
 use App\Models\Channel;
 use App\Models\ChannelTopic;
-use App\Models\ChannelTopicCategory;
 use App\Models\ContentPlanItem;
 use App\Support\ProductTags;
 use Carbon\CarbonImmutable;
@@ -120,11 +119,7 @@ class ChannelTopicService
      */
     public function listFor(Channel $channel, bool $activeOnly = false): array
     {
-        // Theo thứ tự nhóm (chủ đề chưa có nhóm = "Khác" ở cuối), trong nhóm theo tên
-        $order = $this->categories($channel)->pluck('id')->flip();
-        $names = $this->categories($channel)->pluck('name', 'id');
-        $topics = $channel->topics()->when($activeOnly, fn ($q) => $q->where('status', ChannelTopic::ACTIVE))->orderBy('name')->get()
-            ->sortBy(fn (ChannelTopic $t) => $order[$t->category_id] ?? $order->count(), SORT_REGULAR)->values();
+        $topics = $channel->topics()->when($activeOnly, fn ($q) => $q->where('status', ChannelTopic::ACTIVE))->orderBy('name')->get();
         $posts = DB::table('social_posts')->where('channel_id', $channel->id)->whereNotNull('topic_id')
             ->groupBy('topic_id', 'sample_key')
             ->selectRaw('topic_id, sample_key, COUNT(*) AS total, MAX(scheduled_at) AS last_at')->get();
@@ -135,7 +130,7 @@ class ChannelTopicService
             ->selectRaw('content_plan_items.topic_id, content_plan_items.sample_key, COUNT(*) AS total, MAX(content_plan_items.scheduled_at) AS last_at')->get();
         $rows = $posts->concat($items)->groupBy('topic_id');
 
-        return $topics->map(function (ChannelTopic $t) use ($rows, $names) {
+        return $topics->map(function (ChannelTopic $t) use ($rows) {
             $counts = [];
             $last = [];
             foreach ($rows->get($t->id, collect()) as $r) {
@@ -147,9 +142,6 @@ class ChannelTopicService
             return [
                 'id' => $t->id,
                 'name' => $t->name,
-                // Nhóm chủ đề (chủ shop quản lý, 2026-11-24): category_id null = "Khác"
-                'category_id' => $t->category_id,
-                'category' => $names[$t->category_id] ?? ChannelTopic::OTHER_CATEGORY,
                 'note' => $t->note,
                 'source' => $t->source,
                 'status' => $t->status,
@@ -159,49 +151,9 @@ class ChannelTopicService
         })->values()->all();
     }
 
-    /** Nhóm chủ đề của kênh theo thứ tự; kênh chưa có nhóm nào thì tạo sẵn ChannelTopic::DEFAULT_CATEGORIES. */
-    public function categories(Channel $channel)
-    {
-        if (! $channel->topicCategories()->exists()) {
-            foreach (ChannelTopic::DEFAULT_CATEGORIES as $i => $name) {
-                $channel->topicCategories()->firstOrCreate(['name' => $name], ['position' => $i + 1]);
-            }
-        }
-
-        return $channel->topicCategories()->get();
-    }
-
-    /** Nhóm cho tab Chủ đề / worker: [{id, name, position, topics}] theo thứ tự. */
-    public function categoryList(Channel $channel): array
-    {
-        $counts = $channel->topics()->whereNotNull('category_id')->groupBy('category_id')->selectRaw('category_id, COUNT(*) AS n')
-            ->pluck('n', 'category_id');
-
-        return $this->categories($channel)->map(fn (ChannelTopicCategory $c) => [
-            'id' => $c->id, 'name' => $c->name, 'position' => $c->position, 'topics' => (int) ($counts[$c->id] ?? 0),
-        ])->values()->all();
-    }
-
     /**
-     * Nhóm cho chủ đề mới: id nhóm của kênh khớp $value (id hoặc tên, không phân biệt hoa thường); không khớp thì đoán theo
-     * $text (tên nhóm mặc định, nếu kênh còn nhóm đó); không đoán được -> null ("Khác").
-     */
-    public function resolveCategory(Channel $channel, mixed $value, string $text): ?int
-    {
-        $categories = $this->categories($channel);
-        if (is_numeric($value) && $categories->contains('id', (int) $value)) {
-            return (int) $value;
-        }
-        $find = fn (?string $name) => $name === null ? null
-            : $categories->first(fn (ChannelTopicCategory $c) => mb_strtolower($c->name) === mb_strtolower(trim($name)))?->id;
-
-        return (is_string($value) ? $find($value) : null) ?? $find(ChannelTopic::guessCategory($text));
-    }
-
-    /**
-     * Lệnh /lap-ke-hoach tạo chủ đề theo yêu cầu người dùng (2026-11-24): [{name, category?, note?}], nguồn ai, bật sẵn.
-     * category = tên nhóm (không phân biệt hoa thường); kênh chưa có nhóm tên đó thì TẠO nhóm mới (còn chỗ, tối đa
-     * ChannelTopicCategory::MAX); không gửi = đoán theo tên + ghi chú. Trùng tên chủ đề đã có (kể cả đang tạm dừng) -> bỏ qua.
+     * Lệnh /lap-ke-hoach tạo chủ đề theo yêu cầu người dùng (2026-11-24): [{name, note?}], nguồn ai, bật sẵn. Trùng tên
+     * chủ đề đã có (kể cả đang tạm dừng) -> bỏ qua.
      *
      * @return array{created: array<int, array>, skipped: array<int, array{name: string, reason: string}>}
      */
@@ -221,32 +173,11 @@ class ChannelTopicService
                 continue;
             }
             $note = ChannelTopic::cleanNote($row['note'] ?? null);
-            $category = ChannelTopicCategory::cleanName($row['category'] ?? '');
-            $categoryId = $category === '' ? $this->resolveCategory($channel, null, $name.' '.$note)
-                : $this->categoryByName($channel, $category);
-            $topic = $channel->topics()->create(['name' => $name, 'note' => $note, 'category_id' => $categoryId,
-                'source' => ProductTags::SOURCE_AI, 'status' => ChannelTopic::ACTIVE]);
-            $created[] = ['id' => $topic->id, 'name' => $topic->name, 'note' => $topic->note,
-                'category' => $categoryId ? ChannelTopicCategory::query()->whereKey($categoryId)->value('name') : ChannelTopic::OTHER_CATEGORY];
+            $topic = $channel->topics()->create(['name' => $name, 'note' => $note, 'source' => ProductTags::SOURCE_AI, 'status' => ChannelTopic::ACTIVE]);
+            $created[] = ['id' => $topic->id, 'name' => $topic->name, 'note' => $topic->note];
         }
 
         return ['created' => $created, 'skipped' => $skipped];
-    }
-
-    /** Id nhóm tên $name của kênh; chưa có thì tạo cuối danh sách (hết chỗ -> null = "Khác"). */
-    private function categoryByName(Channel $channel, string $name): ?int
-    {
-        $name = mb_substr($name, 0, ChannelTopicCategory::NAME_MAX);
-        $categories = $this->categories($channel);
-        $found = $categories->first(fn (ChannelTopicCategory $c) => mb_strtolower($c->name) === mb_strtolower($name));
-        if ($found) {
-            return $found->id;
-        }
-        if (mb_strtolower($name) === mb_strtolower(ChannelTopic::OTHER_CATEGORY) || $categories->count() >= ChannelTopicCategory::MAX) {
-            return null;
-        }
-
-        return $channel->topicCategories()->create(['name' => $name, 'position' => (int) $categories->max('position') + 1])->id;
     }
 
     /** Số hook gần nhất mỗi chủ đề trả cho tab Chủ đề. */

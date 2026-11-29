@@ -76,15 +76,14 @@ class ChannelPlanApiController extends Controller
     }
 
     /**
-     * Tạo chủ đề cho kênh theo yêu cầu người dùng (2026-11-24): { topics: [{name, category?, note?}] } (1-30) ->
-     * 201 { data: { created: [{id, name, note, category}], skipped: [{name, reason}] } }. category = tên nhóm, chưa có thì tạo.
+     * Tạo chủ đề cho kênh theo yêu cầu người dùng (2026-11-24): { topics: [{name, note?}] } (1-30) ->
+     * 201 { data: { created: [{id, name, note}], skipped: [{name, reason}] } }.
      */
     public function topics(Request $request, int $channel): JsonResponse
     {
         $data = $request->validate([
             'topics' => ['required', 'array', 'min:1', 'max:30'],
             'topics.*.name' => ['required', 'string', 'max:'.ChannelTopic::NAME_MAX],
-            'topics.*.category' => ['nullable', 'string', 'max:40'],
             'topics.*.note' => ['nullable', 'string', 'max:'.ChannelTopic::NOTE_MAX],
         ]);
 

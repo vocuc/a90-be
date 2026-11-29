@@ -1,6 +1,5 @@
 <?php
 
-use App\Models\ChannelTopic;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
@@ -33,7 +32,7 @@ return new class extends Migration
         $now = now();
         foreach (DB::table('channel_topics')->distinct()->pluck('channel_id') as $channelId) {
             $ids = [];
-            foreach (ChannelTopic::DEFAULT_CATEGORIES as $i => $name) {
+            foreach (['Sự kiện', 'Theo mùa', 'Đi làm', 'Du lịch', 'Hằng ngày'] as $i => $name) {
                 $ids[$name] = DB::table('channel_topic_categories')->insertGetId([
                     'channel_id' => $channelId, 'name' => $name, 'position' => $i + 1, 'created_at' => $now, 'updated_at' => $now,
                 ]);
