@@ -326,7 +326,9 @@ class ChannelPlanService
         return DB::transaction(function () use ($channel) {
             Channel::query()->lockForUpdate()->find($channel->id);
             $existing = $channel->plans()->where('status', ContentPlan::PREPARING)->latest('id')->first();
-            if ($existing && $existing->created_at->gt(now()->subHours(ContentPlan::SLOT_HOLD_HOURS))) {
+            // Chỉ dùng lại kỳ giữ slot khi còn slot chưa qua giờ; kỳ rỗng / hết giờ thì huỷ, tạo kỳ mới
+            $hasFutureSlot = collect($existing?->slots ?? [])->contains(fn ($s) => CarbonImmutable::parse($s['at'])->gt(now()));
+            if ($existing && $hasFutureSlot && $existing->created_at->gt(now()->subHours(ContentPlan::SLOT_HOLD_HOURS))) {
                 return $existing;
             }
             $existing?->update(['status' => ContentPlan::CANCELLED]);
@@ -353,8 +355,10 @@ class ChannelPlanService
             return CarbonImmutable::parse($last)->addDay()->startOfDay();
         }
         $today = CarbonImmutable::today();
-        $threshold = now()->addMinutes(self::LEAD_MINUTES)->format('H:i');
-        $hasSlotToday = collect($channel->time_slots ?? [])->contains(fn ($s) => $s['end'] > $threshold);
+        // So bằng mốc thời gian, không so chuỗi 'H:i': gần nửa đêm (vd 23:48 + 30 phút = 00:18 hôm sau) chuỗi bị quay vòng
+        // -> tưởng hôm nay còn khung giờ -> kỳ bắt đầu hôm nay với 0 slot (việc plan #2233, 2026-11-29)
+        $after = now()->addMinutes(self::LEAD_MINUTES);
+        $hasSlotToday = collect($channel->time_slots ?? [])->contains(fn ($s) => $today->setTimeFromTimeString($s['end'])->gt($after));
 
         return $hasSlotToday ? $today : $today->addDay();
     }

@@ -1261,4 +1261,20 @@ class ChannelPlanTest extends TestCase
         $this->assertGreaterThanOrEqual(ChannelPlanService::MIN_GAP_MINUTES, $evening[0]->diffInMinutes($evening[1]));
         $this->assertSame((int) round(count($slots) / 2), collect($slots)->where('format', 'video')->count());
     }
+
+    public function test_near_midnight_plan_starts_tomorrow_and_empty_held_plan_is_replaced(): void
+    {
+        // Việc plan #2233 (2026-11-29 23:48): 23:48 + 30 phút = "00:18" < "13:00" -> tưởng hôm nay còn khung -> kỳ 0 slot
+        $this->approveSetup();
+        $this->channel->update(['plan_days' => 1]);
+        $empty = $this->channel->plans()->create(['start_date' => '2026-11-20', 'days' => 1, 'status' => ContentPlan::PREPARING, 'slots' => []]);
+        $this->travelTo(CarbonImmutable::parse('2026-11-20 23:48:00'));
+
+        $this->assertSame('2026-11-21', app(ChannelPlanService::class)->startDate($this->channel->fresh())->toDateString());
+        $plan = $this->context()['plan'];
+        $this->assertNotSame($empty->id, $plan['id'], 'Kỳ giữ slot rỗng không được dùng lại');
+        $this->assertSame(ContentPlan::CANCELLED, $empty->fresh()->status);
+        $this->assertSame('2026-11-21', $plan['start_date']);
+        $this->assertCount(2, $plan['slots']);
+    }
 }
