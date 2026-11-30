@@ -141,6 +141,7 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
             Route::get('channels/{channel}/plans', [ChannelContentController::class, 'plans'])->whereNumber('channel');
             Route::get('channels/{channel}/plan-job', [ChannelContentController::class, 'planJob'])->whereNumber('channel');
             Route::post('channels/{channel}/plan-jobs', [ChannelContentController::class, 'startPlanJob'])->whereNumber('channel');
+            Route::post('channels/{channel}/plan-job/cancel', [ChannelContentController::class, 'cancelPlanJob'])->whereNumber('channel');
             Route::get('channels/{channel}/plans/{plan}', [ChannelContentController::class, 'plan'])->whereNumber(['channel', 'plan']);
             Route::delete('channels/{channel}/plans/{plan}', [ChannelContentController::class, 'deletePlan'])->whereNumber(['channel', 'plan']);
             Route::post('channels/{channel}/plans/{plan}/reset-times', [ChannelContentController::class, 'resetPlanTimes'])->whereNumber(['channel', 'plan']);

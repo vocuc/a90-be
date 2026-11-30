@@ -72,6 +72,52 @@ class PlanJobService
             ->count();
     }
 
+    /**
+     * Worker nhận việc rồi chết / lỗi mà không báo fail (người dùng 2026-11-30: "đang lập kế hoạch mà worker bị lỗi thì
+     * không bấm lại được nút lập kế hoạch"): việc PROCESSING quá hạn lease (worker không gia hạn nữa) -> FAILED để chủ shop
+     * bấm lại. Worker cũ sống lại gửi complete / extend sẽ nhận JOB_NOT_ASSIGNED. Trả số việc đã đánh lỗi.
+     */
+    public function expireStale(Channel $channel): int
+    {
+        return PlanJob::query()->where('channel_id', $channel->id)->where('status', WorkerJob::PROCESSING)
+            ->where('lease_expires_at', '<', now())
+            ->update([
+                'status' => WorkerJob::FAILED,
+                'lease_expires_at' => null,
+                'finished_at' => now(),
+                'error_code' => 'WORKER_LOST',
+                'error_message' => 'Worker điều phối mất liên lạc quá '.PlanJob::LEASE_MINUTES.' phút (có thể đã tắt hoặc bị lỗi)',
+            ]);
+    }
+
+    /**
+     * Chủ shop bấm "Huỷ lượt" (người dùng 2026-11-30): việc đang chờ / đang chạy của kênh thành superseded (tab Kế hoạch
+     * ẩn trạng thái, nút Lập kế hoạch bấm lại được). Worker đang chạy gửi complete / extend sẽ nhận JOB_NOT_ASSIGNED.
+     * Bài đánh dấu làm lại giữ nguyên dấu (chủ shop tự bỏ dấu, hoặc lượt lập kế hoạch sau làm lại).
+     */
+    public function cancel(Channel $channel): PlanJob
+    {
+        return DB::transaction(function () use ($channel) {
+            Channel::query()->lockForUpdate()->find($channel->id);
+            $job = PlanJob::query()->where('channel_id', $channel->id)
+                ->whereIn('status', [WorkerJob::QUEUED, WorkerJob::PROCESSING])->latest('id')->first();
+            if (! $job) {
+                throw new BusinessException('PLAN_JOB_NOT_RUNNING', 'Không có lượt lập kế hoạch nào đang chạy để huỷ.', 409);
+            }
+            PlanJob::query()->where('channel_id', $channel->id)
+                ->whereIn('status', [WorkerJob::QUEUED, WorkerJob::PROCESSING])
+                ->update([
+                    'status' => WorkerJob::SUPERSEDED,
+                    'lease_expires_at' => null,
+                    'finished_at' => now(),
+                    'error_code' => 'CANCELLED',
+                    'error_message' => 'Chủ shop huỷ lượt',
+                ]);
+
+            return $job->refresh();
+        });
+    }
+
     /** $fill: TẠO BỔ SUNG cho kỳ này (chờ duyệt / đã duyệt, còn slot thiếu bài) thay vì lập kỳ mới. */
     public function create(Channel $channel, ?string $note, ?ContentPlan $fill = null): PlanJob
     {
@@ -102,6 +148,7 @@ class PlanJobService
 
         return DB::transaction(function () use ($channel, $note, $fill) {
             Channel::query()->lockForUpdate()->find($channel->id);
+            $this->expireStale($channel);
             if (PlanJob::query()->where('channel_id', $channel->id)->whereIn('status', [WorkerJob::QUEUED, WorkerJob::PROCESSING])->exists()) {
                 throw new BusinessException('PLAN_JOB_RUNNING', 'Kênh đang có lượt lập kế hoạch chưa xong, chờ xong rồi bấm lại.', 409);
             }

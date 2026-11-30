@@ -53,6 +53,8 @@ class ChannelContentController extends Controller
         $channel = $this->channel($request, $channel);
         // Việc làm lại còn chờ mà không còn bài nào cần làm lại (kỳ đã huỷ / xoá trước bản sửa 2026-11-25): dọn luôn
         $this->planJobs->dropIdleRedo($channel);
+        // Worker chết giữa chừng (quá hạn lease) -> lỗi, nút Lập kế hoạch bấm lại được
+        $this->planJobs->expireStale($channel);
 
         return response()->json(['data' => [
             'plan_worker' => PlanJobService::hasWorker($channel->user_id),
@@ -76,6 +78,12 @@ class ChannelContentController extends Controller
         $fill = isset($data['plan_id']) ? $channel->plans()->findOrFail((int) $data['plan_id']) : null;
 
         return response()->json(['data' => $this->planJobData($this->planJobs->create($channel, $data['note'] ?? null, $fill))], 201);
+    }
+
+    /** Huỷ lượt lập kế hoạch đang chờ / đang chạy (worker kẹt) -> { data: job }. 409 PLAN_JOB_NOT_RUNNING. */
+    public function cancelPlanJob(Request $request, int $channel): JsonResponse
+    {
+        return response()->json(['data' => $this->planJobData($this->planJobs->cancel($this->channel($request, $channel)))]);
     }
 
     private function planJobData(?PlanJob $job): ?array
