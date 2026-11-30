@@ -57,7 +57,7 @@ class CreativeController extends Controller
                 ->select('default_aspect_ratio')
                 ->whereColumn('creative_id', 'ai_creatives.id')
                 ->limit(1)])
-            // Ảnh bìa trên thẻ: ảnh dùng được mới nhất chính tài khoản tạo từ Creative (như Lịch sử tạo ảnh), không có thì dùng ảnh bìa
+            // Ảnh trên thẻ khi Creative chưa có ảnh bìa: ảnh dùng được mới nhất chính tài khoản tạo từ Creative (như Lịch sử tạo ảnh)
             ->addSelect(['latest_output_path' => GenerationOutput::query()
                 // Như GenerationOutput::usable() nhưng ghi rõ bảng (generations cũng có cột status)
                 ->where('generation_outputs.status', OutputStatus::Completed)
