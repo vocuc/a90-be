@@ -1123,53 +1123,53 @@ class ChannelPlanTest extends TestCase
     public function test_top_n_gets_collage_cover_from_content_worker(): void
     {
         // Mỗi ảnh 1 mẫu khác nhau (creative khác nhau)
-        $refs = [...$this->images(1), ...$this->images(1), ...$this->images(1), ...$this->images(1)];
+        $refs = [...$this->images(1), ...$this->images(1), ...$this->images(1), ...$this->images(1), ...$this->images(1), ...$this->images(1)];
         $this->api('POST', "channels/{$this->channel->id}/lineups", ['items' => [['sample_key' => 'top_n', 'percent' => 100]]])->assertCreated();
         $this->channel->lineups()->update(['status' => 'approved', 'approved_at' => now()]);
         $this->api('POST', "channels/{$this->channel->id}/text-templates", ['templates' => [[...$this->templateBody(), 'sample_keys' => ['top_n']]]])->assertCreated();
         $this->channel->textTemplates()->update(['status' => 'approved']);
         $planId = $this->context()['plan']['id'];
         $ranked = fn (array $texts) => array_map(fn ($r, $t) => ['ref' => $r, 'text' => $t], array_slice($refs, 0, count($texts)), $texts);
-        $top = ['slot_index' => 0, 'sample_key' => 'top_n', 'topic' => ['name' => 'Đi chúc Tết'], 'hook' => 'Top 4 đôi giày đi chúc Tết',
-            'images' => $ranked(['#1 Cao gót, sang', '#2 Búp bê, êm', '#3 Sandal, mát', '#4 Sneaker, năng động']), 'title' => 'Bạn chốt số mấy?', 'hashtags' => ['tet2027']];
+        $top = ['slot_index' => 0, 'sample_key' => 'top_n', 'topic' => ['name' => 'Đi chúc Tết'], 'hook' => 'Top 6 đôi giày đi chúc Tết',
+            'images' => $ranked(['#1 Cao gót, sang', '#2 Búp bê, êm', '#3 Sandal, mát', '#4 Sneaker, năng động', '#5 Boot, ấm', '#6 Mule, tiện']), 'title' => 'Bạn chốt số mấy?', 'hashtags' => ['tet2027']];
 
         $rejected = $this->api('POST', "channels/{$this->channel->id}/plans/{$planId}/items", ['items' => [
-            [...$top, 'slot_index' => 1, 'hook' => 'Top 5 đôi'],
-            [...$top, 'slot_index' => 2, 'hook' => 'Top 4 khác', 'images' => $ranked(['#1 a', '3 b', '#2 c', '#4 d'])],
-            [...$top, 'slot_index' => 3, 'hook' => 'Top 3 đôi', 'images' => $ranked(['#1 a', '#2 b', '#3 c'])],
+            [...$top, 'slot_index' => 1, 'hook' => 'Top 7 đôi'],
+            [...$top, 'slot_index' => 2, 'hook' => 'Top 6 khác', 'images' => $ranked(['#1 a', '3 b', '#2 c', '#4 d', '#5 e', '#6 f'])],
+            [...$top, 'slot_index' => 3, 'hook' => 'Top 5 đôi', 'images' => $ranked(['#1 a', '#2 b', '#3 c', '#4 d', '#5 e'])],
         ]])->json('data.rejected');
-        $this->assertStringContainsString('Top 5', implode(' ', $rejected[0]['errors']));
+        $this->assertStringContainsString('Top 7', implode(' ', $rejected[0]['errors']));
         $this->assertStringContainsString('#2', implode(' ', $rejected[1]['errors']));
-        $this->assertStringContainsString('4-7 ảnh', implode(' ', $rejected[2]['errors']), 'Tối thiểu Top 4 (bìa ghép 4 ảnh)');
+        $this->assertStringContainsString('6-8 ảnh', implode(' ', $rejected[2]['errors']), 'Tối thiểu Top 6 (bìa ghép 6 ảnh)');
 
         $r = $this->api('POST', "channels/{$this->channel->id}/plans/{$planId}/items", ['items' => [$top]])->assertOk();
         $this->assertSame([0], $r->json('data.accepted'), json_encode($r->json('data.rejected'), JSON_UNESCAPED_UNICODE));
         $this->actingAs($this->shop)->postJson("/api/v1/creator/channels/{$this->channel->id}/plans/{$planId}/approve")->assertOk();
         $post = SocialPost::query()->where('channel_id', $this->channel->id)->firstOrFail();
-        $this->assertSame(4, $post->images()->count(), 'A51 không thêm bìa');
+        $this->assertSame(6, $post->images()->count(), 'A51 không thêm bìa');
 
         $job = $this->withToken($this->contentToken)->getJson('/api/v1/worker-jobs')->assertOk()
             ->assertJsonPath('data.request.cover_collage', true)
-            ->assertJsonPath('data.request.hook', 'Top 4 đôi giày đi chúc Tết')
+            ->assertJsonPath('data.request.hook', 'Top 6 đôi giày đi chúc Tết')
             ->json('data');
-        $this->assertCount(4, $job['request']['images']);
-        // Thiếu bìa: từ chối; đủ 3 + 1 bìa: bìa thành slide 1
+        $this->assertCount(6, $job['request']['images']);
+        // Thiếu bìa: từ chối; đủ 6 + 1 bìa: bìa thành slide 1
         $make = fn ($k) => array_map(fn ($i) => UploadedFile::fake()->image("t{$i}.jpg", 30, 40), range(1, $k));
-        $this->withToken($this->contentToken)->post("/api/v1/worker-jobs/{$job['id']}", ['status' => 'completed', 'files' => $make(4)],
+        $this->withToken($this->contentToken)->post("/api/v1/worker-jobs/{$job['id']}", ['status' => 'completed', 'files' => $make(6)],
             ['Accept' => 'application/json'])->assertStatus(422)->assertJsonPath('code', 'CONTENT_FILES_COUNT');
-        $this->withToken($this->contentToken)->post("/api/v1/worker-jobs/{$job['id']}", ['status' => 'completed', 'files' => $make(5)],
+        $this->withToken($this->contentToken)->post("/api/v1/worker-jobs/{$job['id']}", ['status' => 'completed', 'files' => $make(7)],
             ['Accept' => 'application/json'])->assertOk();
         $images = $post->images()->orderBy('position')->get();
-        $this->assertCount(5, $images);
+        $this->assertCount(7, $images);
         $this->assertTrue((bool) $images[0]->added_by_worker);
-        $this->assertSame([1, 2, 3, 4, 5], $images->pluck('position')->all());
+        $this->assertSame([1, 2, 3, 4, 5, 6, 7], $images->pluck('position')->all());
         $this->assertSame(SocialPostStatus::Queued, $post->fresh()->status);
 
-        // Sửa chữ -> bỏ bìa cũ, giao job mới với 3 ảnh nguyên liệu
+        // Sửa chữ -> bỏ bìa cũ, giao job mới với 6 ảnh nguyên liệu
         $this->actingAs($this->shop)->putJson("/api/v1/creator/channel-posts/{$post->id}/overlays", [
             'overlays' => [['image_id' => $images[1]->id, 'text' => '#1 Cao gót mới']],
         ])->assertOk();
-        $this->assertSame(4, $post->images()->count());
+        $this->assertSame(6, $post->images()->count());
         $this->withToken($this->contentToken)->getJson('/api/v1/worker-jobs')->assertOk()
             ->assertJsonPath('data.request.images.0.text', '#1 Cao gót mới');
     }

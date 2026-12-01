@@ -156,12 +156,12 @@ final class PostSamples
                 self::rule('first', 'product', true, 'Đôi A + câu hỏi "... chọn A hay B?"'),
                 self::rule('each', 'product', true, 'Chữ "A: ..." / "B: ..." mô tả ngắn'),
             ], false, '2 đôi khác kiểu cùng tầm giá / cùng màu để khó chọn. Hook theo tình huống (đi làm, hẹn hò, dịp lễ).'),
-            // Bìa GHÉP (người dùng chốt 2026-11-21): lệnh chỉ gửi N ảnh #1..#N, CONTENT-WORKER dựng thêm bìa ghép các ảnh
+            // N = 6-8 sản phẩm, mỗi sản phẩm 1 ảnh (người dùng chốt 2026-12-01). Bìa GHÉP (người dùng chốt 2026-11-21): lệnh chỉ gửi N ảnh #1..#N, CONTENT-WORKER dựng thêm bìa ghép các ảnh
             // đó + in hook (A51 không dựng). a90-fe note/xay-kenh-tiktok/bai-viet-mau/top_n.txt
-            [...self::sample('top_n', 'Top N', 'product', 'save', $photo, 5, 8, [
-                self::rule('first', 'product', true, 'Bìa GHÉP 4 ảnh đầu (N = 4-5) hoặc 6 ảnh đầu (N >= 6), content-worker dựng + hook "Top N đôi ..."'),
+            [...self::sample('top_n', 'Top N', 'product', 'save', $photo, 7, 9, [
+                self::rule('first', 'product', true, 'Bìa GHÉP 6 ảnh đầu, content-worker dựng + hook "Top N đôi ..."'),
                 self::rule('each', 'product', true, 'Mỗi slide 1 mẫu, chữ "#1 ...", "#2 ..." + lý do ngắn'),
-            ], false, 'Danh sách xếp hạng theo 1 tiêu chí (đi chúc Tết, đi làm cả ngày, đi chơi...). Hook = "Top N đôi ..." với N = số ảnh gửi. CHỈ gửi N ảnh sản phẩm của N mẫu KHÁC NHAU (4-7, #1 trước), KHÔNG gửi ảnh bìa: content-worker tự dựng bìa ghép 4 ảnh đầu (N = 4-5) hoặc 6 ảnh đầu (N >= 6) + in hook. Chữ ảnh thứ k bắt đầu "#k " rồi kiểu giày + lý do 2-4 từ ("#1 Cao gót mũi nhọn, sang chảnh"). Không nêu giá nếu Yêu cầu kênh không có. Caption kiểu "Bạn chốt số mấy? Lưu lại để sắm".'),
+            ], false, 'Danh sách xếp hạng theo 1 tiêu chí (đi chúc Tết, đi làm cả ngày, đi chơi...). Hook = "Top N đôi ..." với N = số ảnh gửi. CHỈ gửi N ảnh sản phẩm của N mẫu KHÁC NHAU (6-8, mỗi mẫu 1 ảnh, #1 trước), KHÔNG gửi ảnh bìa: content-worker tự dựng bìa ghép 6 ảnh đầu + in hook. Chữ ảnh thứ k bắt đầu "#k " rồi kiểu giày + lý do 2-4 từ ("#1 Cao gót mũi nhọn, sang chảnh"). Không nêu giá nếu Yêu cầu kênh không có. Caption kiểu "Bạn chốt số mấy? Lưu lại để sắm".'),
                 'cover_collage' => true],
             self::sample('which_suits_you', 'Bạn hợp đôi nào', 'product', 'engagement', $photo, 3, 6, [
                 self::rule('first', 'any', true, 'Hook "Bạn hợp đôi nào theo ...?"'),
