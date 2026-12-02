@@ -124,7 +124,7 @@ class ContentJobService
         $sample = PostSamples::get((string) $post->sample_key);
         // Bài "Outfit - theo sản phẩm" (2026-11-24): mỗi slide = ảnh outfit (2/3 trái) + 3 ảnh lịch sử tạo ảnh mới nhất của
         // sản phẩm (cột phải) + mã "MS<id outfit OOTD>" (ảnh cũ chưa có id outfit: "MS<k>")
-        $byProduct = $post->imageBatch()->value('outfit_mode') === \App\Models\ImageBatch::OUTFIT_MODE_PRODUCT;
+        $byProduct = \App\Models\ImageBatch::isProductMode($post->imageBatch()->value('outfit_mode'));
         $library = app(\App\Services\ShopImageLibrary::class);
 
         return [
@@ -133,6 +133,9 @@ class ContentJobService
             'sample_name' => $sample['name'] ?? null,
             // true: worker phải gửi thêm 1 ảnh bìa ghép ở ĐẦU (số ảnh gửi = số nguyên liệu + 1)
             'cover_collage' => (bool) ($sample['cover_collage'] ?? false),
+            // true (bài "Chọn giày theo Gu", 2026-12-02): worker thêm 1 SLIDE SẢN PHẨM ngay trước mỗi ảnh ->
+            // gửi lại (bìa) + 2 x số ảnh: [bìa, sản phẩm 1, outfit 1, sản phẩm 2, outfit 2...]
+            'product_slides' => (bool) ($sample['product_slides'] ?? false),
             'hook' => $post->hook,
             // Bìa lô "Outfit - theo sản phẩm" (2026-11-24): { background: 1 ảnh lịch sử tạo ảnh của sản phẩm (ngẫu nhiên trong
             // ảnh mới nhất) | null = dùng ảnh outfit đầu, text_template: template chữ của lô } -> in hook phía trên kiểu bìa tạp chí
@@ -145,7 +148,11 @@ class ContentJobService
                     'image_id' => $i->id,
                     'url' => $this->media->url($i->imagePath()),
                     'kind' => $generation ? ($generation->isOutfit() ? 'outfit' : 'product') : 'upload',
-                    'product' => $generation?->product ? ['id' => $generation->product->id, 'name' => $generation->product->name] : null,
+                    'product' => $generation?->product ? ['id' => $generation->product->id, 'name' => $generation->product->name,
+                        // nhãn AI (skill gắn tag) ngắn gọn để in "Phối cùng ..." (bài Chọn giày theo Gu)
+                        'label' => $generation->product->ai_label ?: $generation->product->name] : null,
+                    // Tên outfit OOTD worker phối đồ đã vẽ (null = ảnh cũ / không phải ảnh outfit)
+                    'outfit_title' => $generation?->outfit_title,
                     'text' => trim((string) $i->overlay_text) ?: null,
                     'text_template' => $template ? ['id' => $template->id, 'name' => $template->name, 'style' => $template->style] : null,
                     ...($byProduct ? [
@@ -170,7 +177,7 @@ class ContentJobService
     private function productBatchCover(SocialPost $post): ?array
     {
         $batch = $post->imageBatch()->first();
-        if (! $batch || $batch->outfit_mode !== \App\Models\ImageBatch::OUTFIT_MODE_PRODUCT) {
+        if (! $batch || ! \App\Models\ImageBatch::isProductMode($batch->outfit_mode)) {
             return null;
         }
         // Sản phẩm của ảnh outfit ĐẦU (bìa từ sản phẩm đầu, 2026-11-24); chỉ ảnh tạo cho kênh của bài (2026-12-02)
@@ -198,12 +205,15 @@ class ContentJobService
         $job = $this->assigned($worker, $jobId);
         $post = $job->post()->firstOrFail();
         $images = $post->images()->orderBy('position')->get();
-        $cover = (bool) (PostSamples::get((string) $post->sample_key)['cover_collage'] ?? false);
-        $need = $images->count() + ($cover ? 1 : 0);
+        $sample = PostSamples::get((string) $post->sample_key);
+        $cover = (bool) ($sample['cover_collage'] ?? false);
+        $pairs = (bool) ($sample['product_slides'] ?? false);
+        $need = $images->count() * ($pairs ? 2 : 1) + ($cover ? 1 : 0);
         ksort($files);
         $files = array_values($files);
         if (count($files) !== $need) {
-            throw new BusinessException('CONTENT_FILES_COUNT', "Cần đúng {$need} ảnh theo thứ tự slide".($cover ? ' (bìa ghép ở đầu)' : '').', nhận '.count($files).'.', 422);
+            throw new BusinessException('CONTENT_FILES_COUNT', "Cần đúng {$need} ảnh theo thứ tự slide".($cover ? ' (bìa ghép ở đầu)' : '')
+                .($pairs ? ' (slide sản phẩm trước mỗi ảnh)' : '').', nhận '.count($files).'.', 422);
         }
         $sizes = array_map(fn (UploadedFile $f) => @getimagesize($f->getRealPath()) ?: [0, 0], $files);
         foreach ($sizes as $i => $size) {
@@ -215,17 +225,21 @@ class ContentJobService
         // Lưu file trước (ngoài transaction), sau đó mới đổi trạng thái
         $paths = array_map(fn (UploadedFile $f) => $this->media->storeUpload($f, "content/{$post->id}"), $files);
 
-        DB::transaction(function () use ($worker, $jobId, $paths, $cover, $images, $post) {
+        DB::transaction(function () use ($worker, $jobId, $paths, $cover, $pairs, $images, $post) {
             $job = $this->assigned($worker, $jobId, lock: true);
+            // Slide worker thêm (bìa ghép, slide sản phẩm): ảnh upload, đánh dấu added_by_worker để làm lại thì bỏ
+            $added = fn (string $path, int $position) => $post->images()->create(['image_path' => $path, 'position' => $position,
+                'added_by_worker' => true, 'overlay_path' => $path, 'overlay_status' => 'done']);
+            $position = 1;
             if ($cover) {
-                // Bìa ghép: thêm thành slide 1 (ảnh upload, đánh dấu worker thêm để làm lại thì bỏ)
-                SocialPostImage::query()->where('social_post_id', $post->id)->increment('position');
-                $post->images()->create(['image_path' => $paths[0], 'position' => 1, 'added_by_worker' => true,
-                    'overlay_path' => $paths[0], 'overlay_status' => 'done']);
-                array_shift($paths);
+                $added(array_shift($paths), $position++);
             }
-            foreach ($images->values() as $i => $image) {
-                SocialPostImage::query()->whereKey($image->id)->update(['overlay_path' => $paths[$i], 'overlay_status' => 'done']);
+            foreach ($images->values() as $image) {
+                if ($pairs) {
+                    $added(array_shift($paths), $position++);
+                }
+                SocialPostImage::query()->whereKey($image->id)->update(['overlay_path' => array_shift($paths), 'overlay_status' => 'done',
+                    'position' => $position++]);
             }
             $job->update(['status' => ContentJob::COMPLETED, 'finished_at' => now(), 'error_code' => null, 'error_message' => null]);
 

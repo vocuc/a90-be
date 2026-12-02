@@ -1016,6 +1016,78 @@ class ChannelPlanTest extends TestCase
         $this->actingAs($this->creator())->getJson("/api/v1/creator/channel-posts/{$post->id}")->assertNotFound();
     }
 
+    public function test_shoe_by_style_adds_product_slide_before_each_outfit(): void
+    {
+        // Bài "Chọn giày theo Gu" (2026-12-02): 4-5 sản phẩm hợp gu, lô phối đồ mode style; content-worker gửi lại
+        // [bìa, sản phẩm 1, outfit 1, sản phẩm 2, outfit 2...] (slide sản phẩm ghi tên outfit OOTD + "Phối cùng <giày>")
+        $this->api('POST', "channels/{$this->channel->id}/lineups", ['items' => [['sample_key' => 'shoe_by_style', 'percent' => 100]]])->assertCreated();
+        $this->channel->lineups()->update(['status' => 'approved', 'approved_at' => now()]);
+        $this->api('POST', "channels/{$this->channel->id}/text-templates", ['templates' => [[...$this->templateBody(), 'sample_keys' => ['shoe_by_style']]]])->assertCreated();
+        $this->channel->textTemplates()->update(['status' => 'approved']);
+        [$outfitWorker] = Worker::register('phoi-do-'.Str::random(4), Worker::TYPE_OUTFIT);
+        $outfitWorker->users()->attach($this->shop->id);
+        $gen = fn (array $refs) => (int) preg_replace('/^g(\d+)-o\d+$/', '$1', $refs[0]);
+        $shoes = collect(['giaycaogot', 'giaysandal', 'giaymule', 'giayslingback', 'giaybupbe'])->map(function ($k, $n) use ($gen) {
+            $p = \App\Models\Product::query()->create(['user_id' => $this->shop->id, 'name' => "SP {$n}", 'ai_label' => "Nhãn {$n}",
+                'tags' => ['kieu' => $k, 'phong_cach' => ['sexy']]]);
+            \App\Models\ProductImage::query()->create(['product_id' => $p->id, 'path' => "products/{$n}.png", 'field_key' => 'anh_san_pham', 'position' => 1]);
+            Generation::query()->whereKey($gen($this->images(1)))->update(['product_id' => $p->id]);
+
+            return $p;
+        });
+        $ids = $shoes->pluck('id')->all();
+        $planId = $this->context()['plan']['id'];
+        $item = ['slot_index' => 0, 'sample_key' => 'shoe_by_style', 'hook' => 'Gu *sexy* nên đi giày gì?',
+            'outfit' => ['count' => 5, 'tags' => ['sexy'], 'product_ids' => array_slice($ids, 0, 4)], 'title' => 'Bạn hợp gu nào?', 'hashtags' => []];
+
+        // 4-5 sản phẩm (không phải 4-6 như Outfit - theo sản phẩm)
+        $rejected = $this->api('POST', "channels/{$this->channel->id}/plans/{$planId}/items", ['items' => [
+            [...$item, 'slot_index' => 1, 'outfit' => [...$item['outfit'], 'count' => 4, 'product_ids' => array_slice($ids, 0, 3)]],
+        ]])->json('data.rejected');
+        $this->assertStringContainsString('4-5 sản phẩm', implode(' ', $rejected[0]['errors']));
+        $res = $this->api('POST', "channels/{$this->channel->id}/plans/{$planId}/items", ['items' => [$item]])->assertOk();
+        $this->assertSame([0], $res->json('data.accepted'), json_encode($res->json('data.rejected'), JSON_UNESCAPED_UNICODE));
+        $this->actingAs($this->shop)->postJson("/api/v1/creator/channels/{$this->channel->id}/plans/{$planId}/approve")->assertOk();
+
+        $post = SocialPost::query()->where('channel_id', $this->channel->id)->firstOrFail();
+        $this->assertSame(4, $post->images()->count(), 'Lô không có bìa: 4 ảnh outfit');
+        $this->assertSame(\App\Models\ImageBatch::OUTFIT_MODE_STYLE, \App\Models\ImageBatch::query()->findOrFail($post->image_batch_id)->outfit_mode);
+
+        // Worker phối đồ: job mang mode style + loại giày, gửi kèm id + tên outfit OOTD
+        $token = $outfitWorker->regenerateToken();
+        for ($i = 0; $i < 4; $i++) {
+            $job = $this->withToken($token)->getJson('/api/v1/worker-jobs')->assertOk()->json('data');
+            $this->assertSame('style', $job['batch']['outfit_mode']);
+            $this->assertSame(['sexy'], $job['batch']['outfit_tags']);
+            $pos = array_search($job['product']['id'], $ids, true);
+            $this->withToken($token)->post("/api/v1/worker-jobs/{$job['id']}", ['status' => 'completed',
+                'image' => UploadedFile::fake()->image("o{$i}.png", 30, 40), 'outfit_id' => 8000 + $pos, 'outfit_title' => "  Outfit   số {$pos} "],
+                ['Accept' => 'application/json'])->assertOk();
+        }
+
+        $this->app['auth']->forgetGuards();
+        $content = $this->withToken($this->contentToken)->getJson('/api/v1/worker-jobs')->assertOk()->json('data');
+        $req = $content['request'];
+        $this->assertSame('shoe_by_style', $req['sample_key']);
+        $this->assertTrue($req['cover_collage']);
+        $this->assertTrue($req['product_slides']);
+        $this->assertSame(['MS8000', 'MS8001', 'MS8002', 'MS8003'], array_column($req['images'], 'code'));
+        $this->assertSame(['Outfit số 0', 'Outfit số 1', 'Outfit số 2', 'Outfit số 3'], array_column($req['images'], 'outfit_title'));
+        $this->assertSame(['Nhãn 0', 'Nhãn 1', 'Nhãn 2', 'Nhãn 3'], array_column(array_column($req['images'], 'product'), 'label'));
+        $this->assertSame([1, 1, 1, 1], array_map(fn ($i) => count($i['product_images']), $req['images']));
+        $this->assertNotNull($req['cover']['background']);
+
+        // Gửi thiếu slide sản phẩm -> 422; đủ 1 + 2 x 4 = 9 -> thứ tự [bìa, sp, outfit, sp, outfit...]
+        $send = fn (int $n) => $this->withToken($this->contentToken)->post("/api/v1/worker-jobs/{$content['id']}", ['status' => 'completed',
+            'files' => array_map(fn ($k) => UploadedFile::fake()->image("s{$k}.jpg", 30, 40), range(1, $n))], ['Accept' => 'application/json']);
+        $send(5)->assertStatus(422)->assertJsonPath('code', 'CONTENT_FILES_COUNT');
+        $send(9)->assertOk();
+        $slides = $post->fresh()->images()->orderBy('position')->get();
+        $this->assertSame(range(1, 9), $slides->pluck('position')->all());
+        $this->assertSame([true, true, false, true, false, true, false, true, false], $slides->pluck('added_by_worker')->map(fn ($v) => (bool) $v)->all());
+        $this->assertTrue($slides->every(fn ($s) => $s->overlay_status === 'done' && $s->overlay_path));
+    }
+
     public function test_only_ready_post_samples_are_usable(): void
     {
         config(['ai90.post_samples_enabled' => null]); // mặc định: PostSamples::READY
@@ -1031,7 +1103,7 @@ class ChannelPlanTest extends TestCase
         $samples = collect($this->actingAs($this->shop)->getJson('/api/v1/creator/channels/post-samples')->assertOk()->json('data'))->keyBy('key');
         $this->assertTrue($samples['lookbook']['enabled']);
         $this->assertFalse($samples['closeup']['enabled']);
-        $this->assertSame(['top_n', 'lookbook', 'one_shoe_many_looks'], \App\Models\ChannelTextTemplate::sampleKeyOptions());
+        $this->assertSame(['top_n', 'lookbook', 'one_shoe_many_looks', 'shoe_by_style'], \App\Models\ChannelTextTemplate::sampleKeyOptions());
     }
 
     public function test_unboxing_creates_auto_batch_on_approve(): void

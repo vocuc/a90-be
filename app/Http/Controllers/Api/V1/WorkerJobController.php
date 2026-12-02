@@ -189,14 +189,16 @@ class WorkerJobController extends Controller
                 'image' => ['required_if:status,completed', 'image', 'mimes:jpg,jpeg,png,webp', 'max:'.config('ai90.worker.output_max_size_kb')],
                 // Ảnh bìa lô phối đồ: hook bìa -> tiêu đề lô (ảnh outfit sau chọn outfit theo tiêu đề này)
                 'title' => ['nullable', 'string', 'max:255'],
-                // Ảnh outfit lô phối đồ (2026-12-02): id outfit OOTD đã vẽ -> bài "Outfit - theo sản phẩm" in mã MS<outfit_id>
+                // Ảnh outfit lô phối đồ (2026-12-02): id + tên outfit OOTD đã vẽ -> bài "Outfit - theo sản phẩm" in mã
+                // MS<outfit_id>, bài "Chọn giày theo Gu" in tên outfit lên slide sản phẩm
                 'outfit_id' => ['nullable', 'integer', 'min:1'],
+                'outfit_title' => ['nullable', 'string', 'max:255'],
             ]);
             $imageJob = ImageJob::query()->findOrFail($id);
             if ($data['status'] === 'completed') {
                 $this->images->complete($worker, $imageJob, $data['image']);
                 $this->saveBatchTitle($imageJob->output()->firstOrFail(), $data['title'] ?? null);
-                $this->saveOutfitId($imageJob->output()->firstOrFail(), $data['outfit_id'] ?? null);
+                $this->saveOutfit($imageJob->output()->firstOrFail(), $data['outfit_id'] ?? null, $data['outfit_title'] ?? null);
             } else {
                 $this->images->fail($worker, $imageJob, $data['error_code'], $data['error_message'] ?? null);
             }
@@ -292,14 +294,15 @@ class WorkerJobController extends Controller
      * Ảnh xong kèm title -> tiêu đề lô (bỏ dấu * tô màu từ khoá). Được đặt tiêu đề: ảnh bìa, và ảnh outfit ĐẦU TIÊN
      * (vị trí 2) của lô không dùng sản phẩm (ảnh này làm trước bìa, 2026-11-16). Ảnh khác: bỏ qua title.
      */
-    /** Ghi id outfit OOTD vào generation của ảnh outfit (bỏ qua ảnh không phải outfit). */
-    private function saveOutfitId(GenerationOutput $output, ?int $outfitId): void
+    /** Ghi id + tên outfit OOTD vào generation của ảnh outfit (bỏ qua ảnh không phải outfit). */
+    private function saveOutfit(GenerationOutput $output, ?int $outfitId, ?string $title): void
     {
         if (! $outfitId) {
             return;
         }
+        $title = trim(preg_replace('/\s+/u', ' ', (string) $title));
         Generation::query()->whereKey($output->generation_id)->whereIn('kind', Generation::OUTFIT_KINDS)
-            ->update(['outfit_id' => $outfitId]);
+            ->update(['outfit_id' => $outfitId, 'outfit_title' => $title !== '' ? $title : null]);
     }
 
     private function saveBatchTitle(GenerationOutput $output, ?string $title): void
@@ -341,7 +344,7 @@ class WorkerJobController extends Controller
     /** Ảnh outfit thứ mấy của lô (lô theo sản phẩm không có bìa trong lô: vị trí 1 = outfit 1) + chữ in lên ảnh đó. */
     private function outfitText(?ImageBatch $batch, int $position): array
     {
-        $index = $position - ($batch?->outfit_mode === ImageBatch::OUTFIT_MODE_PRODUCT ? 1 : 2);
+        $index = $position - (ImageBatch::isProductMode($batch?->outfit_mode) ? 1 : 2);
 
         return ['outfit_index' => max(1, $index + 1), 'text' => $index >= 0 ? (string) ($batch?->outfit_labels[$index] ?? '') : ''];
     }

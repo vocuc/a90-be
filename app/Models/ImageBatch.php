@@ -26,6 +26,20 @@ class ImageBatch extends Model
      */
     public const OUTFIT_MODE_PRODUCT = 'product';
 
+    /**
+     * Lô bài "Chọn giày theo Gu" (shoe_by_style, 2026-12-02): như OUTFIT_MODE_PRODUCT (mỗi ảnh 1 sản phẩm, outfit cùng nhóm
+     * loại giày, Flow vẽ đúng giày) nhưng worker ưu tiên outfit ĐÚNG hashtag gu (outfit_tags) trước khi xét đúng loại giày.
+     */
+    public const OUTFIT_MODE_STYLE = 'style';
+
+    /** Các outfit_mode mỗi ảnh outfit gắn 1 sản phẩm (lô không có ảnh bìa, bìa do content-worker dựng). */
+    public const PRODUCT_MODES = [self::OUTFIT_MODE_PRODUCT, self::OUTFIT_MODE_STYLE];
+
+    public static function isProductMode(?string $mode): bool
+    {
+        return in_array($mode, self::PRODUCT_MODES, true);
+    }
+
     protected $guarded = ['id'];
 
     protected function casts(): array

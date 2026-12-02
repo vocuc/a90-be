@@ -121,7 +121,7 @@ class OutfitBatchService
                     $paths = $product ? $product->images->pluck('path', 'field_key')->all() : [];
                     // Lô "Outfit - theo sản phẩm" (2026-11-24): KHÔNG có ảnh bìa trong lô ($images - 1 ảnh outfit); bìa do
                     // content-worker dựng khi ảnh outfit xong (ảnh lịch sử sản phẩm + hook kiểu bìa tạp chí)
-                    $noCover = $product && $outfitMode === ImageBatch::OUTFIT_MODE_PRODUCT;
+                    $noCover = $product && ImageBatch::isProductMode($outfitMode);
                     for ($pos = 1; $pos <= ($noCover ? $images - 1 : $images); $pos++) {
                         $own = $noCover && $imageProductIds ? $imageProducts->get((int) ($imageProductIds[$pos - 1] ?? 0)) : null;
                         $generation = $this->newGeneration($user, $creative, $pos === 1 && ! $noCover ? Generation::KIND_OUTFIT_COVER : Generation::KIND_OUTFIT,

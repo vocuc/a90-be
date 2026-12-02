@@ -31,7 +31,7 @@ final class PostSamples
      * Làm xong 1 bài (a90-fe note/xay-kenh-tiktok/bai-viet-mau/<key>.txt "ĐÃ LÀM") thì thêm key vào đây.
      * config ai90.post_samples_enabled ghi đè (vd test: ['*'] = bật hết).
      */
-    public const READY = ['top_n', 'lookbook', 'one_shoe_many_looks', 'unboxing', 'video_type_01'];
+    public const READY = ['top_n', 'lookbook', 'one_shoe_many_looks', 'shoe_by_style', 'unboxing', 'video_type_01'];
 
     /** @return array<string, array> key => bài viết mẫu (cả bài chưa bật), có cờ enabled */
     public static function all(): array
@@ -185,6 +185,17 @@ final class PostSamples
                 self::rule('each', 'outfit', false, 'Mỗi slide 1 sản phẩm: trái 2/3 = người mẫu đi ĐÚNG đôi giày (Flow vẽ), phải = 3 ảnh lịch sử tạo ảnh mới nhất của sản phẩm + mã "#k"'),
             ], true, 'Không chọn ảnh có sẵn. BẮT BUỘC outfit.product_ids = 4-6 sản phẩm KHÁC NHAU theo thứ tự slide, mỗi sản phẩm đã có tag kieu (loại giày; chạy /gan-tag-san-pham nếu thiếu); outfit.count = số sản phẩm + 1 (bìa). Mỗi sản phẩm: worker chọn 1 outfit OOTD cùng loại giày, Flow vẽ người mẫu đi đúng đôi đó; content-worker ghép slide (trái 2/3 ảnh người mẫu, phải 3 ảnh lịch sử tạo ảnh mới nhất của sản phẩm, thiếu ảnh để ô trống, mã "#1", "#2"...). Hook THEO CHỦ ĐỀ (dịp / tình huống / phong cách), không nêu màu / tên đôi cụ thể, ~45 ký tự, vd "Đi làm mặc gì đi giày gì?", "*5 đôi* đi tiệc cuối năm" (cụm trong *...* tô hồng, không bắt buộc); content-worker in lên bìa (ảnh lịch sử của sản phẩm đầu) theo mẫu bìa "05 · Tạp chí". outfit.tags = 1-5 hashtag chủ đề tìm outfit trên OOTD. Caption kết bằng "Bạn chốt mã số mấy?".', 'outfit_batch'),
                 'outfit_mode' => 'product', 'cover_collage' => true],
+            // Chọn giày theo Gu (người dùng chốt 2026-12-02; a90-fe note/xay-kenh-tiktok/bai-viet-mau/shoe_by_style.txt): mỗi bài
+            // 1 GU (tag phong_cach: sang_chanh = sexy, nhe_nhang, tre_trung, ca_tinh, basic), 4-5 sản phẩm hợp gu. Lô phối đồ mode style (như one_shoe_many_looks: mỗi ảnh 1 sản
+            // phẩm, Flow vẽ đúng giày, worker ưu tiên outfit đúng hashtag gu). CONTENT-WORKER dựng: bìa tạp chí (ảnh tạo của
+            // kênh của sản phẩm đầu + hook), rồi mỗi sản phẩm 2 slide: SLIDE SẢN PHẨM (ảnh tạo của kênh + tên outfit OOTD +
+            // "Phối cùng <nhãn giày>") -> vuốt sang ảnh outfit đi đúng đôi đó (product_slides).
+            [...self::sample('shoe_by_style', 'Chọn giày theo Gu', 'outfit', 'save', $photo, 5, 6, [
+                self::rule('first', 'product', false, 'Bìa: content-worker lấy 1 ảnh tạo của kênh của sản phẩm ĐẦU, in hook theo mẫu bìa "05 · Tạp chí", nhãn "Tip chọn giày - Phần #<id bài>"'),
+                self::rule('each', 'product', false, 'Slide sản phẩm: ảnh tạo của kênh + tên outfit OOTD + "Phối cùng <giày>" (content-worker in)'),
+                self::rule('each', 'outfit', false, 'Slide sau: người mẫu mặc outfit đó đi ĐÚNG đôi giày (Flow vẽ) + mã MS<id outfit>'),
+            ], true, 'Mỗi bài 1 GU = 1 tag phong_cach của sản phẩm (sang_chanh = gu sexy, nhe_nhang, tre_trung, ca_tinh, basic). Không chọn ảnh có sẵn. BẮT BUỘC outfit.product_ids = 4-5 sản phẩm KHÁC NHAU hợp gu (kehoach.py products phong_cach=<gu>, có tag kieu, có ảnh của kênh) theo thứ tự slide; outfit.count = số sản phẩm + 1; outfit.tags = hashtag OOTD của gu ĐẦU TIÊN (sang_chanh = gu SEXY -> sexy (+ sangchanh phụ), nhe_nhang -> nutinh, tre_trung -> tretrung, ca_tinh -> streetstyle, basic -> basic) + 0-2 hashtag phụ: worker ưu tiên outfit đúng gu rồi mới tới đúng loại giày. Content-worker dựng bìa + mỗi sản phẩm 2 slide (slide sản phẩm ghi tên outfit + "Phối cùng <giày>", vuốt sang ảnh outfit đi đúng đôi đó). Hook nêu GU, ~45 ký tự, vd "Gu *sexy* nên đi giày gì?", "Nàng cá tính chọn giày thế nào?" (cụm trong *...* tô hồng). Không cần outfit.texts. Caption kết bằng "Bạn hợp gu nào? Chốt mã số mấy?".', 'outfit_batch'),
+                'outfit_mode' => 'style', 'cover_collage' => true, 'product_slides' => true, 'products' => ['min' => 4, 'max' => 5]],
             self::sample('box_to_feet', 'Từ hộp lên chân', 'outfit', 'sale', $photo, 2, 4, [
                 self::rule('first', 'product', true, 'Giày trong hộp, chữ bỏ lửng "Đôi này..."'),
                 self::rule('middle', 'outfit', true, 'Outfit mang ĐÚNG kiểu giày đó "...mang lên thế này"'),

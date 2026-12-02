@@ -1002,12 +1002,14 @@ class ChannelPlanService
         // với OOTD, ProductTags::SHOE_TYPES) để worker chọn outfit cùng loại giày và Flow vẽ đúng đôi giày đó
         // (2026-11-24 sửa lại) mỗi ảnh outfit 1 sản phẩm KHÁC NHAU: outfit.product_ids = 4-6 sản phẩm theo thứ tự slide, mỗi
         // sản phẩm có tag kieu; outfit.count = số sản phẩm + 1 (bìa do content-worker dựng từ sản phẩm đầu)
-        if (($sample['outfit_mode'] ?? null) === ImageBatch::OUTFIT_MODE_PRODUCT) {
-            $outfit['mode'] = ImageBatch::OUTFIT_MODE_PRODUCT;
+        // "Chọn giày theo Gu" (shoe_by_style, 2026-12-02): cùng luật, 4-5 sản phẩm (sample.products), lô mode style
+        if (ImageBatch::isProductMode($sample['outfit_mode'] ?? null)) {
+            $outfit['mode'] = $sample['outfit_mode'];
             $ids = collect(is_array($raw['outfit']['product_ids'] ?? null) ? $raw['outfit']['product_ids'] : [])
                 ->map(fn ($id) => (int) $id)->filter()->values()->all();
-            if (count($ids) < self::PRODUCT_LOOKS_MIN || count($ids) > self::PRODUCT_LOOKS_MAX) {
-                $errors[] = 'Bài này cần outfit.product_ids = '.self::PRODUCT_LOOKS_MIN.'-'.self::PRODUCT_LOOKS_MAX.' sản phẩm (mỗi ảnh outfit 1 sản phẩm).';
+            [$minLooks, $maxLooks] = [$sample['products']['min'] ?? self::PRODUCT_LOOKS_MIN, $sample['products']['max'] ?? self::PRODUCT_LOOKS_MAX];
+            if (count($ids) < $minLooks || count($ids) > $maxLooks) {
+                $errors[] = "Bài này cần outfit.product_ids = {$minLooks}-{$maxLooks} sản phẩm (mỗi ảnh outfit 1 sản phẩm).";
             } elseif (count(array_unique($ids)) !== count($ids)) {
                 $errors[] = 'outfit.product_ids không được trùng sản phẩm.';
             } elseif ($count !== count($ids) + 1) {
@@ -1861,7 +1863,7 @@ class ChannelPlanService
         }
         $batch = ImageBatch::query()->find($post->image_batch_id, ['id', 'hook_locked', 'outfit_mode']);
 
-        return (bool) $batch?->hook_locked && $batch->outfit_mode !== ImageBatch::OUTFIT_MODE_PRODUCT;
+        return (bool) $batch?->hook_locked && ! ImageBatch::isProductMode($batch->outfit_mode);
     }
 
     /**
