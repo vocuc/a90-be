@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests;
 
+use App\Http\Controllers\Api\V1\Creator\PromptTemplateController;
 use App\Models\AiCreativeAsset;
 use App\Models\AiModel;
 use App\Models\Hashtag;
@@ -36,7 +37,14 @@ class CreativeRequest extends FormRequest
             // Tỉ lệ mặc định lấy từ trường tỉ lệ khung hình trong input_schema.
             'input_schema' => [$required, 'array', 'required_with:prompt_template'],
             // Prompt riêng của Creative. Chọn Template (prompt_template_id) thì được bỏ trống, prompt cuối = Template + prompt này
-            'prompt_template' => [$this->isMethod('POST') ? 'required_without:prompt_template_id' : 'sometimes', 'nullable', 'string'],
+            'prompt_template' => [$this->isMethod('POST') ? 'required_without_all:prompt_template_id,blocks' : 'sometimes', 'nullable', 'string'],
+            // Prompt riêng soạn bằng block như Template: [{ title, content, options[] }]. Gửi blocks thì prompt riêng
+            // = các block ghép lại (prompt_template gửi kèm bị bỏ qua); null = quay về prompt dạng chữ.
+            'blocks' => ['sometimes', 'nullable', 'array', 'max:'.PromptTemplateController::MAX_BLOCKS],
+            'blocks.*.title' => ['nullable', 'string', 'max:200'],
+            'blocks.*.content' => ['nullable', 'string', 'max:'.CreativeTemplate::MAX_PROMPT_LENGTH],
+            'blocks.*.options' => ['sometimes', 'array', 'max:'.PromptTemplate::MAX_OPTIONS],
+            'blocks.*.options.*' => ['nullable', 'string', 'max:'.PromptTemplate::MAX_OPTION_LENGTH],
             'prompt_template_id' => ['sometimes', 'nullable', 'integer',
                 Rule::exists('prompt_templates', 'id')->where('creator_id', $this->user()->id)],
             'category_id' => ['nullable', 'integer', Rule::exists('categories', 'id')->where('is_active', true)],
@@ -82,18 +90,34 @@ class CreativeRequest extends FormRequest
     {
         $config = $this->route('creative')?->config;
         $templateId = $this->has('prompt_template_id') ? $this->input('prompt_template_id') : $config?->prompt_template_id;
-        $own = $this->has('prompt_template') ? (string) $this->input('prompt_template') : (string) $config?->ownPrompt();
+        $blocks = $this->ownBlocks();
+        $own = match (true) {
+            $blocks !== null => PromptTemplate::compose($blocks),
+            $this->has('prompt_template') => (string) $this->input('prompt_template'),
+            default => (string) $config?->ownPrompt(),
+        };
 
         return PromptTemplate::mergeFor($templateId ? (int) $templateId : null, $own);
     }
 
-    /** Option trong các block của Template (gửi lên hoặc đang dùng) phải chỉ dùng biến có trong input_schema. */
+    /** Block riêng gửi lên (đã chuẩn hoá); null = không gửi hoặc gửi null. */
+    private function ownBlocks(): ?array
+    {
+        return is_array($this->input('blocks')) ? PromptTemplate::normalizeOwnBlocks($this->input('blocks')) : null;
+    }
+
+    /**
+     * Option trong các block của Template (gửi lên hoặc đang dùng) và block riêng của Creative (gửi lên hoặc đang có)
+     * phải chỉ dùng biến có trong input_schema.
+     */
     private function optionsError(): ?string
     {
-        $templateId = $this->has('prompt_template_id') ? $this->input('prompt_template_id') : $this->route('creative')?->config?->prompt_template_id;
+        $config = $this->route('creative')?->config;
+        $templateId = $this->has('prompt_template_id') ? $this->input('prompt_template_id') : $config?->prompt_template_id;
         $template = $templateId ? PromptTemplate::query()->find((int) $templateId) : null;
+        $own = $this->has('blocks') ? ($this->ownBlocks() ?? []) : ($this->has('prompt_template') ? [] : ($config?->own_blocks ?? []));
 
-        return $template ? PromptTemplate::optionsError($this->input('input_schema'), $template->blocks ?? []) : null;
+        return PromptTemplate::optionsError($this->input('input_schema'), [...($template?->blocks ?? []), ...$own]);
     }
 
     /**

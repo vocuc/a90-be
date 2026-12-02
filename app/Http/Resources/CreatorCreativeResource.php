@@ -56,6 +56,8 @@ class CreatorCreativeResource extends JsonResource
                     'input_schema' => $this->inputSchema($media),
                     // Prompt riêng của Creative để sửa; prompt cuối (đã gộp Template) ở full_prompt_template
                     'prompt_template' => $this->config?->ownPrompt(),
+                    // Block riêng của Creative (soạn như Template); null = prompt riêng dạng chữ (Creative cũ)
+                    'blocks' => $this->config?->own_blocks,
                     'prompt_template_id' => $this->config?->prompt_template_id,
                     'full_prompt_template' => $this->config?->prompt_template,
                     'max_outputs' => $this->config?->max_outputs,

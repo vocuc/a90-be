@@ -60,6 +60,21 @@ class PromptTemplate extends Model
     }
 
     /**
+     * Block prompt riêng của Creative (own_blocks): { title, content, options[] }, không có ghim
+     * (block ghim của Template vẫn đứng cuối). Bỏ block trống hẳn.
+     */
+    public static function normalizeOwnBlocks(array $blocks): array
+    {
+        $out = array_map(fn ($b) => [
+            'title' => trim((string) ($b['title'] ?? '')),
+            'content' => trim((string) ($b['content'] ?? '')),
+            'options' => self::options($b),
+        ], array_filter($blocks, 'is_array'));
+
+        return array_values(array_filter($out, fn ($b) => $b['title'] !== '' || $b['content'] !== '' || $b['options'] !== []));
+    }
+
+    /**
      * Ghép block: "Tiêu đề\nNội dung\nOption", cách nhau 1 dòng trống. Khớp frontend promptTemplate.js.
      *
      * @param  \Closure(string[]): string|null  $pick  cách chọn option (null = dài nhất)

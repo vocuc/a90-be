@@ -16,7 +16,7 @@ use Illuminate\Support\Str;
 
 class CreativeService
 {
-    private const CONFIG_FIELDS = ['input_schema', 'prompt_template', 'max_outputs', 'default_aspect_ratio', 'prompt_template_id', 'own_prompt_template'];
+    private const CONFIG_FIELDS = ['input_schema', 'prompt_template', 'max_outputs', 'default_aspect_ratio', 'prompt_template_id', 'own_prompt_template', 'own_blocks'];
 
     public function __construct(
         private SettingService $settings,
@@ -198,10 +198,22 @@ class CreativeService
 
     /**
      * Chuẩn hóa input_schema; tỉ lệ mặc định lấy từ trường tỉ lệ khung hình.
-     * Prompt: lưu prompt riêng (own_prompt_template) và bản gộp với Template (prompt_template) để tạo ảnh.
+     * Prompt: lưu prompt riêng (own_prompt_template), block riêng (own_blocks) và bản gộp với Template (prompt_template)
+     * để tạo ảnh. Gửi blocks thì prompt riêng = các block ghép lại (option dài nhất); gửi prompt chữ không kèm blocks
+     * thì bỏ block cũ.
      */
     private function prepareTemplate(array $data, ?AiCreative $creative = null): array
     {
+        $blocks = array_key_exists('blocks', $data) && is_array($data['blocks']) ? PromptTemplate::normalizeOwnBlocks($data['blocks']) : null;
+        $hasBlocks = array_key_exists('blocks', $data);
+        unset($data['blocks']);
+        if ($blocks !== null) {
+            $data['own_blocks'] = $blocks;
+            $data['prompt_template'] = PromptTemplate::compose($blocks);
+        } elseif ($hasBlocks || array_key_exists('prompt_template', $data)) {
+            $data['own_blocks'] = null;
+        }
+
         if (array_key_exists('prompt_template', $data) || array_key_exists('prompt_template_id', $data)) {
             $config = $creative?->config;
             $templateId = array_key_exists('prompt_template_id', $data) ? $data['prompt_template_id'] : $config?->prompt_template_id;
