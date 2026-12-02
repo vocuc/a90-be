@@ -98,7 +98,7 @@ class ChannelPlanTest extends TestCase
         $response = $this->generate($this->shop, $this->publishedCreative($this->creator()), $count)->assertStatus(202);
         $this->runWorker(array_fill(0, $count, null));
         $generation = Generation::query()->with('outputs')->findOrFail($response->json('data.id'));
-        $generation->update(['kind' => $kind]);
+        $generation->update(['kind' => $kind, 'channel_id' => $this->channel->id]);
         // Ảnh tạo xong qua API của shop (không dùng actingAs cho API lệnh)
         $this->app['auth']->forgetGuards();
 
@@ -954,6 +954,14 @@ class ChannelPlanTest extends TestCase
         $perImage = $batch->images()->orderBy('position')->get()->map(fn ($i) => Generation::query()->whereKey($i->generation_id)->value('product_id'))->all();
         $this->assertSame($ids, $perImage, 'Mỗi ảnh outfit 1 sản phẩm theo thứ tự');
 
+        // Ảnh tạo cho kênh khác / không rõ kênh (mới hơn) của sản phẩm 1, 2: không vào cột ảnh sản phẩm, không làm nền bìa (2026-12-02)
+        $offChannel = [];
+        foreach ([0, 1] as $n) {
+            $g = $gen($this->images(2));
+            Generation::query()->whereKey($g)->update(['product_id' => $shoes[$n]->id, 'channel_id' => null]);
+            $offChannel = [...$offChannel, ...GenerationOutput::query()->where('generation_id', $g)->pluck('id')->all()];
+        }
+
         // Worker phối đồ: mỗi job mang loại giày của đúng sản phẩm ảnh đó
         $token = $outfitWorker->regenerateToken();
         $types = [];
@@ -980,6 +988,7 @@ class ChannelPlanTest extends TestCase
         $this->assertSame($ids, array_column(array_column($req['images'], 'product'), 'id'));
         $firstHistory = GenerationOutput::query()->where('generation_id', $firstGen)->pluck('id')->all();
         $this->assertContains($req['cover']['background_output_id'], $firstHistory, 'Bìa từ ảnh lịch sử của sản phẩm đầu');
+        $this->assertNotContains($req['cover']['background_output_id'], $offChannel, 'Bìa chỉ từ ảnh của kênh');
         $this->withToken($this->contentToken)->post("/api/v1/worker-jobs/{$content['id']}", ['status' => 'completed',
             'files' => array_map(fn ($k) => UploadedFile::fake()->image("s{$k}.jpg", 30, 40), range(0, 4))], ['Accept' => 'application/json'])->assertOk();
         $this->assertSame(5, $post->fresh()->images()->count());

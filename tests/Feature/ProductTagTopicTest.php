@@ -64,13 +64,14 @@ class ProductTagTopicTest extends TestCase
     }
 
     /** $count ảnh tạo xong cho sản phẩm: refs. */
-    private function images(?Product $product, int $count, string $kind = Generation::KIND_CREATIVE): array
+    /** $ofChannel: ảnh tạo cho kênh đang test (false = ảnh không rõ kênh / kênh khác, lệnh không thấy). */
+    private function images(?Product $product, int $count, string $kind = Generation::KIND_CREATIVE, bool $ofChannel = true): array
     {
         $response = $this->generate($this->shop, $this->publishedCreative($this->creator()), $count,
             $product ? ['product_id' => $product->id] : [])->assertStatus(202);
         $this->runWorker(array_fill(0, $count, null));
         $generation = Generation::query()->with('outputs')->findOrFail($response->json('data.id'));
-        $generation->update(['kind' => $kind]);
+        $generation->update(['kind' => $kind, 'channel_id' => $ofChannel ? $this->channel->id : null]);
 
         return $generation->outputs->map(fn (GenerationOutput $o) => ChannelPlanService::ref($generation->id, $o->id))->all();
     }
@@ -170,13 +171,18 @@ class ProductTagTopicTest extends TestCase
         $flat = $this->product('Bệt');
         $noImage = $this->product('Chưa tạo ảnh');
         $untagged = $this->product('Chưa gắn tag');
+        $otherChannel = $this->product('Chỉ có ảnh kênh khác');
         $this->api('PUT', "shops/{$this->shop->id}/products/tags", ['items' => [
             $this->tagRow($red),
             $this->tagRow($flat, ['kieu' => 'giaybupbe', 'got' => 'bet', 'dip' => ['di_lam']], 'Búp bê nơ'),
             $this->tagRow($noImage),
+            $this->tagRow($otherChannel),
         ]])->assertOk();
         $redRefs = $this->images($red, 3);
         $this->images($red, 2, Generation::KIND_OUTFIT); // ảnh phối đồ không tính
+        // Ảnh không tạo cho kênh này không trả về (2026-12-02: kênh nào chỉ dùng ảnh của kênh đó)
+        $otherRefs = $this->images($red, 2, ofChannel: false);
+        $this->images($otherChannel, 2, ofChannel: false);
         $this->images($flat, 1);
         $this->images($untagged, 1);
 
@@ -185,13 +191,19 @@ class ProductTagTopicTest extends TestCase
         $this->assertSame(1, $all['untagged']);
         $row = collect($all['products'])->firstWhere('id', $red->id);
         $this->assertContains($row['ref'], $redRefs);
+        for ($i = 0; $i < 10; $i++) {
+            $ref = collect($this->api('GET', "channels/{$this->channel->id}/products")->json('data.products'))->firstWhere('id', $red->id)['ref'];
+            $this->assertNotContains($ref, $otherRefs);
+        }
         $this->assertSame('Cao gót mũi nhọn đỏ', $row['label']);
         $this->assertArrayNotHasKey('thumb_url', $row);
         // Sản phẩm đã gắn tag nhưng shop chưa tạo ảnh -> unbox_only (chỉ dùng cho bài đập hộp), không ref, không link ảnh nguyên liệu
-        $this->assertSame([$noImage->id], array_column($all['unbox_only'], 'id'));
+        // Sản phẩm chỉ có ảnh của kênh khác cũng như chưa có ảnh
+        $this->assertEqualsCanonicalizing([$noImage->id, $otherChannel->id], array_column($all['unbox_only'], 'id'));
         $this->assertSame(['id', 'label', 'tags'], array_keys($all['unbox_only'][0]));
         // Không có ảnh khung "Ảnh sản phẩm" -> không tạo lô được -> không trả
         $noImage->images()->where('field_key', 'anh_san_pham')->delete();
+        $otherChannel->images()->where('field_key', 'anh_san_pham')->delete();
         $this->assertSame([], $this->api('GET', "channels/{$this->channel->id}/products")->json('data.unbox_only'));
 
         $tet = $this->api('GET', "channels/{$this->channel->id}/products?dip=tet,cafe")->json('data.products');

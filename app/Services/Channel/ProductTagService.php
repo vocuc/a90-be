@@ -30,7 +30,9 @@ class ProductTagService
 
     /**
      * Sản phẩm đang hoạt động ĐÃ GẮN TAG mà shop dùng được (của shop + được chia sẻ), khớp bộ lọc, có ảnh tạo (không
-     * phải ảnh phối đồ) của shop. Mỗi sản phẩm 1 ref ngẫu nhiên trong RECENT_IMAGES ảnh tạo gần nhất. Ít dùng trong kênh trước.
+     * phải ảnh phối đồ) của shop CHO KÊNH NÀY (generations.channel_id, người dùng chốt 2026-12-02: kênh nào chỉ dùng ảnh
+     * tạo cho kênh đó). Mỗi sản phẩm 1 ref ngẫu nhiên trong RECENT_IMAGES ảnh tạo gần nhất của kênh. Ít dùng trong kênh trước.
+     * Sản phẩm chỉ có ảnh của kênh khác / ảnh không rõ kênh -> coi như chưa có ảnh (vào unbox_only nếu có ảnh khung).
      * unbox_only (người dùng chốt 2026-11-25): sản phẩm khớp bộ lọc CHƯA có ảnh tạo của shop nhưng có ảnh khung "Ảnh sản
      * phẩm" (nguyên liệu tạo ảnh, KHÔNG dùng đăng bài) -> lệnh chỉ được chọn cho bài đập hộp (product_batch: A51 tạo lô ảnh
      * mới), sản phẩm mới thêm vẫn lên kế hoạch được. Không có ref. Mới thêm trước.
@@ -43,7 +45,7 @@ class ProductTagService
         $products = Product::query()->accessibleBy($shop)->active()->whereNotNull('tags')->orderByDesc('id')->get()
             ->filter(fn (Product $p) => ProductTags::matches($p->tags, $filter))->keyBy('id');
 
-        $outputs = $this->recentOutputs($shop->id, $products->keys()->all());
+        $outputs = $this->recentOutputs($shop->id, $products->keys()->all(), $channel->id);
         $usage = $this->usage($channel, $products->keys()->all());
 
         $rows = $products->filter(fn (Product $p) => $outputs->has($p->id))->map(function (Product $p) use ($outputs, $usage) {
@@ -73,10 +75,13 @@ class ProductTagService
         ];
     }
 
-    /** Các id trong $productIds đã có ảnh tạo (không phải ảnh phối đồ) của shop = dùng được cho bài cần ảnh có sẵn / phối đồ. */
-    public function withShopImages(int $shopId, array $productIds): array
+    /**
+     * Các id trong $productIds đã có ảnh tạo (không phải ảnh phối đồ) của shop = dùng được cho bài cần ảnh có sẵn / phối đồ.
+     * $channelId: chỉ tính ảnh tạo cho kênh đó (khớp catalog).
+     */
+    public function withShopImages(int $shopId, array $productIds, ?int $channelId = null): array
     {
-        return $this->recentOutputs($shopId, $productIds)->keys()->map(fn ($id) => (int) $id)->all();
+        return $this->recentOutputs($shopId, $productIds, $channelId)->keys()->map(fn ($id) => (int) $id)->all();
     }
 
     /** Số sản phẩm đã / chưa gắn tag của shop (context nhắc chạy /gan-tag-san-pham). */
@@ -115,8 +120,12 @@ class ProductTagService
         return Product::query()->ownedBy($shop)->active()->whereNull('tags')->whereHas('images', fn ($q) => $q->where('field_key', self::TAG_FIELD_KEY))->count();
     }
 
-    /** @return Collection<int, Collection<int, GenerationOutput>> product_id -> tối đa RECENT_IMAGES ảnh mới nhất */
-    private function recentOutputs(int $shopId, array $productIds): Collection
+    /**
+     * $channelId: chỉ ảnh tạo cho kênh đó (null = mọi ảnh của shop).
+     *
+     * @return Collection<int, Collection<int, GenerationOutput>> product_id -> tối đa RECENT_IMAGES ảnh mới nhất
+     */
+    private function recentOutputs(int $shopId, array $productIds, ?int $channelId = null): Collection
     {
         if (! $productIds) {
             return collect();
@@ -125,6 +134,7 @@ class ProductTagService
         // generation_id -> product_id (ảnh tạo cho sản phẩm, không phải ảnh phối đồ)
         $generations = Generation::query()->where('user_id', $shopId)->whereIn('product_id', $productIds)
             ->where(fn ($q) => $q->whereNull('kind')->orWhereNotIn('kind', Generation::OUTFIT_KINDS))
+            ->when($channelId, fn ($q) => $q->where('channel_id', $channelId))
             ->pluck('product_id', 'id');
         if ($generations->isEmpty()) {
             return collect();

@@ -42,12 +42,13 @@ class ShopImageLibrary
     }
 
     /** Ảnh dùng được của 1 sản phẩm của shop. */
-    public function productImages(int $userId, int $productId): Builder
+    public function productImages(int $userId, int $productId, ?int $channelId = null): Builder
     {
+        // $channelId: chỉ ảnh tạo cho kênh đó (generations.channel_id; bài "Outfit - theo sản phẩm" 2026-12-02)
         return GenerationOutput::query()
             ->usable()
             ->whereHas('generation', fn ($q) => $q->where('user_id', $userId)->where('product_id', $productId)
-                ->where('kind', Generation::KIND_CREATIVE));
+                ->where('kind', Generation::KIND_CREATIVE)->when($channelId, fn ($q) => $q->where('channel_id', $channelId)));
     }
 
     /**

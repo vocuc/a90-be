@@ -149,9 +149,9 @@ class ContentJobService
                     'text' => trim((string) $i->overlay_text) ?: null,
                     'text_template' => $template ? ['id' => $template->id, 'name' => $template->name, 'style' => $template->style] : null,
                     ...($byProduct ? [
-                        // tối đa PRODUCT_HISTORY ảnh, thiếu = ô trống
+                        // tối đa PRODUCT_HISTORY ảnh TẠO CHO KÊNH CỦA BÀI (2026-12-02), thiếu = ô trống
                         'product_images' => $generation?->product_id
-                            ? $library->productImages($post->user_id, $generation->product_id)->orderByDesc('id')->limit(self::PRODUCT_HISTORY)
+                            ? $library->productImages($post->user_id, $generation->product_id, $post->channel_id)->orderByDesc('id')->limit(self::PRODUCT_HISTORY)
                                 ->get()->map(fn ($o) => $this->media->url($o->image_path))->values()->all()
                             : [],
                         // Mã = MS + id outfit OOTD worker đã vẽ (2026-12-02); ảnh cũ chưa có id outfit -> MS<thứ tự>
@@ -173,10 +173,10 @@ class ContentJobService
         if (! $batch || $batch->outfit_mode !== \App\Models\ImageBatch::OUTFIT_MODE_PRODUCT) {
             return null;
         }
-        // Sản phẩm của ảnh outfit ĐẦU (bìa từ sản phẩm đầu, 2026-11-24)
+        // Sản phẩm của ảnh outfit ĐẦU (bìa từ sản phẩm đầu, 2026-11-24); chỉ ảnh tạo cho kênh của bài (2026-12-02)
         $productId = (int) \App\Models\Generation::query()
             ->whereKey($batch->images()->orderBy('position')->value('generation_id'))->value('product_id');
-        $output = $productId ? app(\App\Services\ShopImageLibrary::class)->productImages($post->user_id, $productId)
+        $output = $productId ? app(\App\Services\ShopImageLibrary::class)->productImages($post->user_id, $productId, $post->channel_id)
             ->orderByDesc('id')->limit(self::COVER_HISTORY)->get()->shuffle()->first() : null;
         $template = $batch->text_template_id ? ChannelTextTemplate::query()->find($batch->text_template_id, ['id', 'name', 'style']) : null;
 
