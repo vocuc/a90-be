@@ -56,9 +56,11 @@ class ChannelTextTemplate extends Model
     /** Loại bài gắn được template: bài viết mẫu ĐÃ LÀM XONG có dạng ảnh. */
     public static function sampleKeyOptions(): array
     {
-        // Bài lô ảnh sản phẩm (unboxing): ảnh không chữ -> không gắn template chữ
+        // Bài lô ảnh sản phẩm (unboxing): ảnh không chữ -> không gắn template chữ. Bài no_text_template (shoe_by_style,
+        // 2026-12-02): content-worker dựng theo mẫu cố định -> cũng không gắn
         return collect(PostSamples::enabled())
-            ->filter(fn ($s) => in_array('photo', $s['formats'], true) && $s['image_source'] !== PostSamples::SOURCE_PRODUCT_BATCH)
+            ->filter(fn ($s) => in_array('photo', $s['formats'], true) && $s['image_source'] !== PostSamples::SOURCE_PRODUCT_BATCH
+                && empty($s['no_text_template']))
             ->keys()->values()->all();
     }
 

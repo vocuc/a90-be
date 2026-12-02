@@ -727,8 +727,9 @@ class ChannelPlanService
             if (($sample['cover_collage'] ?? false) && ! ContentJobService::hasWorker($channel->user_id)) {
                 $errors[] = 'Shop chưa được gắn worker dựng nội dung (content-worker), không dựng được bìa bài này.';
             }
-            // Hook in lên ảnh bìa theo template chữ của kênh (worker phối đồ v2, người dùng chốt 2026-11-21)
-            $textTemplateId = $this->approvedTemplateId($channel, $raw, $sampleKey, $errors);
+            // Hook in lên ảnh bìa theo template chữ của kênh (worker phối đồ v2, người dùng chốt 2026-11-21). Bài
+            // no_text_template (shoe_by_style, 2026-12-02): content-worker dựng theo mẫu cố định, không cần template chữ
+            $textTemplateId = empty($sample['no_text_template']) ? $this->approvedTemplateId($channel, $raw, $sampleKey, $errors) : null;
             $signature = self::signature($sampleKey, $hook, []);
             if (in_array($signature, $signatures, true)) {
                 $errors[] = 'Trùng hook với bài lô phối đồ khác của kênh. Đổi hook.';

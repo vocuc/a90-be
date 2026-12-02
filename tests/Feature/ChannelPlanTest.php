@@ -1022,8 +1022,7 @@ class ChannelPlanTest extends TestCase
         // [bìa, sản phẩm 1, outfit 1, sản phẩm 2, outfit 2...] (slide sản phẩm ghi tên outfit OOTD + "Phối cùng <giày>")
         $this->api('POST', "channels/{$this->channel->id}/lineups", ['items' => [['sample_key' => 'shoe_by_style', 'percent' => 100]]])->assertCreated();
         $this->channel->lineups()->update(['status' => 'approved', 'approved_at' => now()]);
-        $this->api('POST', "channels/{$this->channel->id}/text-templates", ['templates' => [[...$this->templateBody(), 'sample_keys' => ['shoe_by_style']]]])->assertCreated();
-        $this->channel->textTemplates()->update(['status' => 'approved']);
+        // Không cần template chữ (content-worker dựng theo mẫu cố định, 2026-12-02): kênh không có template nào
         [$outfitWorker] = Worker::register('phoi-do-'.Str::random(4), Worker::TYPE_OUTFIT);
         $outfitWorker->users()->attach($this->shop->id);
         $gen = fn (array $refs) => (int) preg_replace('/^g(\d+)-o\d+$/', '$1', $refs[0]);
@@ -1051,6 +1050,7 @@ class ChannelPlanTest extends TestCase
 
         $post = SocialPost::query()->where('channel_id', $this->channel->id)->firstOrFail();
         $this->assertSame(4, $post->images()->count(), 'Lô không có bìa: 4 ảnh outfit');
+        $this->assertNull(\App\Models\ImageBatch::query()->findOrFail($post->image_batch_id)->text_template_id, 'Không dùng template chữ');
         $this->assertSame(\App\Models\ImageBatch::OUTFIT_MODE_STYLE, \App\Models\ImageBatch::query()->findOrFail($post->image_batch_id)->outfit_mode);
 
         // Worker phối đồ: job mang mode style + loại giày, gửi kèm id + tên outfit OOTD
@@ -1103,7 +1103,7 @@ class ChannelPlanTest extends TestCase
         $samples = collect($this->actingAs($this->shop)->getJson('/api/v1/creator/channels/post-samples')->assertOk()->json('data'))->keyBy('key');
         $this->assertTrue($samples['lookbook']['enabled']);
         $this->assertFalse($samples['closeup']['enabled']);
-        $this->assertSame(['top_n', 'lookbook', 'one_shoe_many_looks', 'shoe_by_style'], \App\Models\ChannelTextTemplate::sampleKeyOptions());
+        $this->assertSame(['top_n', 'lookbook', 'one_shoe_many_looks'], \App\Models\ChannelTextTemplate::sampleKeyOptions());
     }
 
     public function test_unboxing_creates_auto_batch_on_approve(): void
