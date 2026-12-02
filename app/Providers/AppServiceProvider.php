@@ -32,7 +32,7 @@ class AppServiceProvider extends ServiceProvider
         Paginator::useBootstrapFour();
         Blade::directive('number', fn (string $expression) => "<?php echo number_format((int) ({$expression}), 0, ',', '.'); ?>");
 
-        RateLimiter::for('api', fn (Request $request) => Limit::perMinute(120)->by($request->user()?->id ?: $request->ip()));
+        RateLimiter::for('api', fn (Request $request) => Limit::perMinute((int) config('ai90.api_rate_limit_per_minute'))->by($request->user()?->id ?: $request->ip()));
 
         RateLimiter::for('generations', fn (Request $request) => Limit::perMinute(config('ai90.generation.rate_limit_per_minute'))
             ->by($request->user()?->id ?: $request->ip()));

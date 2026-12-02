@@ -19,9 +19,12 @@ return [
 
     'generation' => [
         // Ảnh chưa worker nào nhận thì chờ mãi (không tự thất bại); người dùng tự hủy ở trang lô.
-        // Số request tạo ảnh tối đa mỗi phút cho mỗi user.
-        'rate_limit_per_minute' => 10,
+        // Số request tạo ảnh tối đa mỗi phút cho mỗi user (10 -> 30, 2026-12-02).
+        'rate_limit_per_minute' => (int) env('GENERATION_RATE_LIMIT_PER_MINUTE', 30),
     ],
+
+    // Số request API tối đa mỗi phút cho mỗi user / IP (throttle:api; 120 -> 600, 2026-12-02: worker + skill gọi nhiều).
+    'api_rate_limit_per_minute' => (int) env('API_RATE_LIMIT_PER_MINUTE', 600),
 
     // Tài khoản admin do AdminSeeder tạo.
     'admin' => [
