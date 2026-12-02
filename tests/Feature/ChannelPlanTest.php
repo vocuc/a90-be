@@ -961,8 +961,11 @@ class ChannelPlanTest extends TestCase
             $job = $this->withToken($token)->getJson('/api/v1/worker-jobs')->assertOk()->json('data');
             $this->assertSame('product', $job['batch']['outfit_mode']);
             $types[] = $job['product']['shoe_type']['tag'];
+            // Worker gửi kèm id outfit OOTD đã vẽ (2026-12-02); sản phẩm cuối giả lập worker cũ không gửi id
+            $pos = array_search($job['product']['id'], $ids, true);
             $this->withToken($token)->post("/api/v1/worker-jobs/{$job['id']}", ['status' => 'completed',
-                'image' => UploadedFile::fake()->image("o{$i}.png", 30, 40)], ['Accept' => 'application/json'])->assertOk();
+                'image' => UploadedFile::fake()->image("o{$i}.png", 30, 40), ...($pos < 3 ? ['outfit_id' => 9000 + $pos] : [])],
+                ['Accept' => 'application/json'])->assertOk();
         }
         $this->assertEqualsCanonicalizing($kieu, $types);
 
@@ -971,7 +974,8 @@ class ChannelPlanTest extends TestCase
         $content = $this->withToken($this->contentToken)->getJson('/api/v1/worker-jobs')->assertOk()->json('data');
         $req = $content['request'];
         $this->assertTrue($req['cover_collage']);
-        $this->assertSame(['MS1', 'MS2', 'MS3', 'MS4'], array_column($req['images'], 'code'));
+        // Mã = MS + id outfit OOTD; ảnh chưa có id outfit -> MS<thứ tự>
+        $this->assertSame(['MS9000', 'MS9001', 'MS9002', 'MS4'], array_column($req['images'], 'code'));
         $this->assertSame([3, 1, 1, 1], array_map(fn ($i) => count($i['product_images']), $req['images']));
         $this->assertSame($ids, array_column(array_column($req['images'], 'product'), 'id'));
         $firstHistory = GenerationOutput::query()->where('generation_id', $firstGen)->pluck('id')->all();
