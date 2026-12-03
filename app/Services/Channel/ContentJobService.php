@@ -117,10 +117,6 @@ class ContentJobService
     public function request(ContentJob $job): array
     {
         $post = $job->post()->with(['images.output.generation.product'])->firstOrFail();
-        $templates = ChannelTextTemplate::query()
-            ->whereIn('id', $post->images->pluck('text_template_id')->filter()->unique())
-            ->get(['id', 'name', 'style'])
-            ->keyBy('id');
         $sample = PostSamples::get((string) $post->sample_key);
         // Bài "Outfit - theo sản phẩm" (2026-11-24): mỗi slide = ảnh outfit (2/3 trái) + 3 ảnh lịch sử tạo ảnh mới nhất của
         // sản phẩm (cột phải) + mã "MS<id outfit OOTD>" (ảnh cũ chưa có id outfit: "MS<k>")
@@ -138,11 +134,10 @@ class ContentJobService
             'product_slides' => (bool) ($sample['product_slides'] ?? false),
             'hook' => $post->hook,
             // Bìa lô "Outfit - theo sản phẩm" (2026-11-24): { background: 1 ảnh lịch sử tạo ảnh của sản phẩm (ngẫu nhiên trong
-            // ảnh mới nhất) | null = dùng ảnh outfit đầu, text_template: template chữ của lô } -> in hook phía trên kiểu bìa tạp chí
+            // ảnh mới nhất) | null = dùng ảnh outfit đầu } -> in hook phía trên kiểu bìa tạp chí
             'cover' => $this->productBatchCover($post),
-            'images' => $post->images->sortBy('position')->values()->map(function (SocialPostImage $i, int $k) use ($templates, $byProduct, $library, $post) {
+            'images' => $post->images->sortBy('position')->values()->map(function (SocialPostImage $i, int $k) use ($byProduct, $library, $post) {
                 $generation = $i->output?->generation;
-                $template = $templates->get($i->text_template_id);
 
                 return [
                     'image_id' => $i->id,
@@ -154,7 +149,7 @@ class ContentJobService
                     // Tên outfit OOTD worker phối đồ đã vẽ (null = ảnh cũ / không phải ảnh outfit)
                     'outfit_title' => $generation?->outfit_title,
                     'text' => trim((string) $i->overlay_text) ?: null,
-                    'text_template' => $template ? ['id' => $template->id, 'name' => $template->name, 'style' => $template->style] : null,
+                    // Bỏ template chữ 2026-12-03: content-worker in theo kiểu cố định của dạng bài
                     ...($byProduct ? [
                         // tối đa PRODUCT_HISTORY ảnh TẠO CHO KÊNH CỦA BÀI (2026-12-02), thiếu = ô trống
                         'product_images' => $generation?->product_id
@@ -185,13 +180,11 @@ class ContentJobService
             ->whereKey($batch->images()->orderBy('position')->value('generation_id'))->value('product_id');
         $output = $productId ? app(\App\Services\ShopImageLibrary::class)->productImages($post->user_id, $productId, $post->channel_id)
             ->orderByDesc('id')->limit(self::COVER_HISTORY)->get()->shuffle()->first() : null;
-        $template = $batch->text_template_id ? ChannelTextTemplate::query()->find($batch->text_template_id, ['id', 'name', 'style']) : null;
 
         return [
             'style' => 'magazine',
             'background' => $output ? $this->media->url($output->image_path) : null,
             'background_output_id' => $output?->id,
-            'text_template' => $template ? ['id' => $template->id, 'name' => $template->name, 'style' => $template->style] : null,
         ];
     }
 

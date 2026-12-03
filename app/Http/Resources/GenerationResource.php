@@ -44,6 +44,8 @@ class GenerationResource extends JsonResource
                 'slug' => $this->creative->slug,
                 'title' => $this->creative->title,
             ]),
+            // Outfit OOTD worker phối đồ đã vẽ (null = ảnh cũ / không phải ảnh outfit), hiện ở tab Phối đồ của lịch sử
+            'outfit_id' => $this->outfit_id,
             // Kênh ảnh tạo cho (lọc Lịch sử tạo ảnh theo kênh), null = không rõ kênh
             'channel' => $this->whenLoaded('channel', fn () => $this->channel ? ['id' => $this->channel->id, 'name' => $this->channel->name] : null),
             'parent_generation_id' => $this->parent_generation_id,

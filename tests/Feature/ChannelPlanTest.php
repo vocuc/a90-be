@@ -112,17 +112,6 @@ class ChannelPlanTest extends TestCase
             ['sample_key' => 'this_or_that', 'percent' => 40],
         ]])->assertCreated()->assertJsonPath('data.status', 'pending');
         $this->channel->lineups()->update(['status' => 'approved', 'approved_at' => now()]);
-        $this->api('POST', "channels/{$this->channel->id}/text-templates", ['templates' => [$this->templateBody()]])->assertCreated();
-        $this->channel->textTemplates()->update(['status' => 'approved']);
-    }
-
-    private function templateBody(): array
-    {
-        return ['name' => 'Ô trắng giữa', 'sample_text' => 'Đập hộp đi chúc Tết',
-            'sample_keys' => ['closeup', 'this_or_that', 'lookbook'], 'style' => [
-            'position' => 'top', 'font' => 'Be Vietnam Pro', 'weight' => 800, 'size' => 6, 'color' => '#111111',
-            'stroke' => null, 'background' => 'box', 'box_color' => '#ffffff', 'box_radius' => 8, 'align' => 'center', 'max_lines' => 3,
-        ]];
     }
 
     private function context(): array
@@ -178,8 +167,8 @@ class ChannelPlanTest extends TestCase
     public function test_context_reports_missing_then_holds_slots(): void
     {
         $context = $this->context();
-        $this->assertSame(['lineup', 'text_templates'], $context['missing']);
-        $this->assertNull($context['plan'], 'Thiếu tuyến / template: chưa giữ slot');
+        $this->assertSame(['lineup'], $context['missing']);
+        $this->assertNull($context['plan'], 'Thiếu tuyến: chưa giữ slot');
 
         $this->approveSetup();
         $context = $this->context();
@@ -213,12 +202,8 @@ class ChannelPlanTest extends TestCase
         $this->channel->update(['auto_approve_lineup' => true, 'auto_approve_templates' => true]);
         $this->api('POST', "channels/{$this->channel->id}/lineups", ['items' => [['sample_key' => 'pov', 'percent' => 100]]])
             ->assertJsonPath('data.status', 'approved');
-        $this->api('POST', "channels/{$this->channel->id}/text-templates", ['templates' => [$this->templateBody()]])
-            ->assertJsonPath('data.0.status', 'approved');
-
-        $bad = $this->templateBody();
-        $bad['style']['font'] = 'Comic Sans';
-        $this->api('POST', "channels/{$this->channel->id}/text-templates", ['templates' => [$bad]])->assertStatus(422);
+        // Bỏ template chữ 2026-12-03: lệnh không còn API lưu template
+        $this->api('POST', "channels/{$this->channel->id}/text-templates", ['templates' => []])->assertNotFound();
 
         $this->api('PUT', "channels/{$this->channel->id}/persona", ['persona' => ['tone' => 'xưng shop', 'x' => 'bỏ']])
             ->assertOk()->assertJsonPath('data.persona', ['tone' => 'xưng shop']);
@@ -273,7 +258,7 @@ class ChannelPlanTest extends TestCase
             ->assertJsonPath('data.request.cover_collage', false)
             ->assertJsonPath('data.request.images.0.text', 'Đập hộp đi chúc Tết 🧧')
             ->assertJsonPath('data.request.images.0.kind', 'product')
-            ->assertJsonPath('data.request.images.0.text_template.style.font', 'Be Vietnam Pro')
+            ->assertJsonMissingPath('data.request.images.0.text_template') // bỏ template chữ 2026-12-03
             ->json('data');
         $n = count($job['request']['images']);
         // Thiếu ảnh / lệch cỡ: từ chối
@@ -697,103 +682,10 @@ class ChannelPlanTest extends TestCase
         $this->assertSame(['Tiêu đề AI', SocialPostStatus::PendingReview], [$manual->fresh()->title, $manual->fresh()->status], 'Bài chưa gửi: vẫn chờ gửi, không tự đăng');
     }
 
-    public function test_rejecting_template_in_use_moves_posts_to_another_approved_template(): void
-    {
-        $refs = $this->images(2);
-        $this->approveSetup();
-        $planId = $this->context()['plan']['id'];
-        $this->api('POST', "channels/{$this->channel->id}/plans/{$planId}/items", ['items' => [$this->item(0, $refs)]])->assertOk();
-        $this->actingAs($this->shop)->postJson("/api/v1/creator/channels/{$this->channel->id}/plans/{$planId}/approve")->assertOk();
-        $post = SocialPost::query()->where('channel_id', $this->channel->id)->firstOrFail();
-        $used = $this->channel->textTemplates()->firstOrFail();
-
-        // Không còn template đã duyệt nào khác: chặn, bài giữ nguyên
-        $this->actingAs($this->shop)->postJson("/api/v1/creator/channels/{$this->channel->id}/text-templates/{$used->id}/reject")
-            ->assertStatus(409)->assertJsonPath('code', 'TEXT_TEMPLATE_IN_USE');
-        $this->assertSame('approved', $used->fresh()->status);
-
-        // Template khác đã duyệt nhưng KHÔNG gắn loại bài của bài (closeup): vẫn chặn
-        $other = $this->channel->textTemplates()->create(['name' => 'Khác', 'status' => 'approved', 'style' => $used->style,
-            'sample_keys' => ['this_or_that']]);
-        $this->actingAs($this->shop)->postJson("/api/v1/creator/channels/{$this->channel->id}/text-templates/{$used->id}/reject")
-            ->assertStatus(409)->assertJsonPath('code', 'TEXT_TEMPLATE_IN_USE');
-
-        // Có template khác đã duyệt gắn cùng loại bài: bỏ được, bài chuyển sang template đó và chèn chữ lại
-        $other->update(['sample_keys' => ['this_or_that', 'closeup']]);
-        $oldJob = ContentJob::query()->where('social_post_id', $post->id)->latest('id')->firstOrFail();
-        $this->actingAs($this->shop)->postJson("/api/v1/creator/channels/{$this->channel->id}/text-templates/{$used->id}/reject")
-            ->assertOk()->assertJsonPath('data.status', 'rejected')->assertJsonPath('data.moved_posts', 1);
-
-        $this->assertSame($other->id, $post->images()->whereNotNull('overlay_text')->value('text_template_id'));
-        $this->assertSame(ContentJob::SUPERSEDED, $oldJob->fresh()->status);
-        $this->assertSame(SocialPostStatus::Generating, $post->fresh()->status);
-        $this->withToken($this->contentToken)->getJson('/api/v1/worker-jobs')
-            ->assertJsonPath('data.request.images.0.text', 'Đập hộp đi chúc Tết 🧧');
-    }
-
-    public function test_template_without_sample_keys_is_not_used(): void
-    {
-        $refs = $this->images(2);
-        $this->api('POST', "channels/{$this->channel->id}/lineups", ['items' => [
-            ['sample_key' => 'closeup', 'percent' => 60], ['sample_key' => 'this_or_that', 'percent' => 40],
-        ]])->assertCreated();
-        $this->channel->lineups()->update(['status' => 'approved', 'approved_at' => now()]);
-        $template = $this->channel->textTemplates()->create(['name' => 'Chưa gắn', 'status' => 'approved',
-            'style' => $this->templateBody()['style']]);
-
-        // Template đã duyệt nhưng chưa gắn loại bài nào: coi như kênh chưa có template
-        $this->assertContains('text_templates', $this->context()['missing']);
-
-        // Gắn loại bài khác (this_or_that): bài closeup có chữ vẫn bị từ chối, gửi thẳng id cũng bị từ chối
-        $template->update(['sample_keys' => ['this_or_that']]);
-        $context = $this->context();
-        $this->assertSame([], $context['missing']);
-        $this->assertSame(['this_or_that'], $context['text_templates'][0]['sample_keys']);
-        $planId = $context['plan']['id'];
-        $rejected = $this->api('POST', "channels/{$this->channel->id}/plans/{$planId}/items", ['items' => [
-            $this->item(0, $refs), $this->item(1, $refs, ['hook' => 'Hook khác', 'text_template_id' => $template->id]),
-        ]])->assertOk()->json('data.rejected');
-        $this->assertStringContainsString('gắn với bài viết mẫu "closeup"', implode(' ', $rejected[0]['errors']));
-        $this->assertStringContainsString("text_template_id {$template->id}", implode(' ', $rejected[1]['errors']));
-
-        // Chủ shop gắn thêm closeup ở tab Template chữ: bài được nhận với template đó
-        $this->actingAs($this->shop)->putJson("/api/v1/creator/channels/{$this->channel->id}/text-templates/{$template->id}",
-            ['sample_keys' => ['khong_co']])->assertStatus(422)->assertJsonValidationErrors('sample_keys.0');
-        $this->actingAs($this->shop)->putJson("/api/v1/creator/channels/{$this->channel->id}/text-templates/{$template->id}",
-            ['sample_keys' => ['this_or_that', 'closeup', 'closeup']])->assertOk()
-            ->assertJsonPath('data.sample_keys', ['this_or_that', 'closeup']);
-        $this->app['auth']->forgetGuards();
-        $this->api('POST', "channels/{$this->channel->id}/plans/{$planId}/items", ['items' => [$this->item(0, $refs)]])
-            ->assertOk()->assertJsonPath('data.accepted', [0]);
-        $this->assertSame($template->id, ContentPlanItem::query()->where('plan_id', $planId)->value('text_template_id'));
-
-        // Danh sách loại bài gắn được (bài ảnh), bài trong tuyến xếp trước
-        $meta = $this->actingAs($this->shop)->getJson("/api/v1/creator/channels/{$this->channel->id}/text-templates")
-            ->assertOk()->json('meta.post_samples');
-        $this->assertTrue($meta[0]['in_lineup']);
-        $this->assertContains('lookbook', array_column($meta, 'key'));
-    }
-
-    public function test_owner_adds_text_template_approved_right_away(): void
-    {
-        $this->actingAs($this->shop)->postJson("/api/v1/creator/channels/{$this->channel->id}/text-templates", $this->templateBody())
-            ->assertCreated()
-            ->assertJsonPath('data.status', 'approved')
-            ->assertJsonPath('data.style.box_color', '#FFFFFF');
-        $bad = $this->templateBody();
-        $bad['style']['size'] = 50;
-        $this->actingAs($this->shop)->postJson("/api/v1/creator/channels/{$this->channel->id}/text-templates", $bad)
-            ->assertStatus(422)->assertJsonValidationErrors('style.size');
-        $this->actingAs($this->creator())->postJson("/api/v1/creator/channels/{$this->channel->id}/text-templates", $this->templateBody())
-            ->assertNotFound();
-    }
-
     public function test_lookbook_creates_outfit_batch_and_post_waits_for_images(): void
     {
         $this->api('POST', "channels/{$this->channel->id}/lineups", ['items' => [['sample_key' => 'lookbook', 'percent' => 100]]])->assertCreated();
         $this->channel->lineups()->update(['status' => 'approved', 'approved_at' => now()]);
-        $this->api('POST', "channels/{$this->channel->id}/text-templates", ['templates' => [$this->templateBody()]])->assertCreated();
-        $this->channel->textTemplates()->update(['status' => 'approved']);
         $planId = $this->context()['plan']['id'];
         $lookbook = ['slot_index' => 0, 'sample_key' => 'lookbook', 'topic' => ['name' => 'Đi chơi Tết'], 'hook' => '5 outfit đi chơi Tết',
             'outfit' => ['count' => 5, 'tags' => ['Đi chơi', 'tet', 'tet']],
@@ -827,9 +719,8 @@ class ChannelPlanTest extends TestCase
         $this->assertSame('5 outfit đi chơi Tết', $batch->title);
         $this->assertTrue($batch->hook_locked);
         $this->assertSame(['dichoi', 'tet'], $batch->outfit_tags);
-        // Không gửi text_template_id: lấy template đã duyệt đầu tiên của kênh
-        $templateId = $this->channel->textTemplates()->value('id');
-        $this->assertSame($templateId, $batch->text_template_id);
+        // Bỏ template chữ 2026-12-03: lô không gắn template, worker phối đồ in theo kiểu cố định
+        $this->assertNull($batch->text_template_id);
 
         // Worker phối đồ nhận job: thấy hook cố định + hashtag; gửi title khác thì A51 giữ nguyên hook
         $outfitToken = $outfitWorker->regenerateToken();
@@ -837,9 +728,7 @@ class ChannelPlanTest extends TestCase
         $this->assertTrue($job['batch']['hook_locked']);
         $this->assertSame('5 outfit đi chơi Tết', $job['batch']['title']);
         $this->assertSame(['dichoi', 'tet'], $job['batch']['outfit_tags']);
-        // Template chữ của kênh để worker in hook lên ảnh bìa
-        $this->assertSame($templateId, $job['batch']['text_template']['id']);
-        $this->assertSame('box', $job['batch']['text_template']['style']['background']);
+        $this->assertArrayNotHasKey('text_template', $job['batch']);
         $this->withToken($outfitToken)->post("/api/v1/worker-jobs/{$job['id']}", [
             'status' => 'completed', 'title' => 'Hook khác do worker tự đặt',
             'image' => UploadedFile::fake()->image('o.png', 32, 32),
@@ -854,8 +743,6 @@ class ChannelPlanTest extends TestCase
         // Gộp outfit_by_day vào lookbook (2026-11-24): chữ từng ảnh outfit = outfit.texts tuỳ chọn ("" = ảnh không chữ)
         $this->api('POST', "channels/{$this->channel->id}/lineups", ['items' => [['sample_key' => 'lookbook', 'percent' => 100]]])->assertCreated();
         $this->channel->lineups()->update(['status' => 'approved', 'approved_at' => now()]);
-        $this->api('POST', "channels/{$this->channel->id}/text-templates", ['templates' => [[...$this->templateBody(), 'sample_keys' => ['lookbook']]]])->assertCreated();
-        $this->channel->textTemplates()->update(['status' => 'approved']);
         [$outfitWorker] = Worker::register('phoi-do-'.Str::random(4), Worker::TYPE_OUTFIT);
         $outfitWorker->users()->attach($this->shop->id);
         $planId = $this->context()['plan']['id'];
@@ -902,8 +789,6 @@ class ChannelPlanTest extends TestCase
         // content-worker ghép slide: ảnh outfit + 3 ảnh lịch sử tạo ảnh mới nhất của sản phẩm + "#k"; bìa từ sản phẩm đầu
         $this->api('POST', "channels/{$this->channel->id}/lineups", ['items' => [['sample_key' => 'one_shoe_many_looks', 'percent' => 100]]])->assertCreated();
         $this->channel->lineups()->update(['status' => 'approved', 'approved_at' => now()]);
-        $this->api('POST', "channels/{$this->channel->id}/text-templates", ['templates' => [[...$this->templateBody(), 'sample_keys' => ['one_shoe_many_looks']]]])->assertCreated();
-        $this->channel->textTemplates()->update(['status' => 'approved']);
         [$outfitWorker] = Worker::register('phoi-do-'.Str::random(4), Worker::TYPE_OUTFIT);
         $outfitWorker->users()->attach($this->shop->id);
         $kieu = ['giaycaogot', 'giaybupbe', 'giaysandal', 'giaythethao'];
@@ -1211,8 +1096,6 @@ class ChannelPlanTest extends TestCase
         $refs = [...$this->images(1), ...$this->images(1), ...$this->images(1), ...$this->images(1), ...$this->images(1), ...$this->images(1)];
         $this->api('POST', "channels/{$this->channel->id}/lineups", ['items' => [['sample_key' => 'top_n', 'percent' => 100]]])->assertCreated();
         $this->channel->lineups()->update(['status' => 'approved', 'approved_at' => now()]);
-        $this->api('POST', "channels/{$this->channel->id}/text-templates", ['templates' => [[...$this->templateBody(), 'sample_keys' => ['top_n']]]])->assertCreated();
-        $this->channel->textTemplates()->update(['status' => 'approved']);
         $planId = $this->context()['plan']['id'];
         $ranked = fn (array $texts) => array_map(fn ($r, $t) => ['ref' => $r, 'text' => $t], array_slice($refs, 0, count($texts)), $texts);
         $top = ['slot_index' => 0, 'sample_key' => 'top_n', 'topic' => ['name' => 'Đi chúc Tết'], 'hook' => 'Top 6 đôi giày đi chúc Tết',

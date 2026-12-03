@@ -133,11 +133,6 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
             Route::put('channels/{channel}/lineups/{lineup}', [ChannelContentController::class, 'updateLineup'])->whereNumber(['channel', 'lineup']);
             Route::post('channels/{channel}/lineups/{lineup}/{decision}', [ChannelContentController::class, 'decideLineup'])
                 ->whereNumber(['channel', 'lineup'])->whereIn('decision', ['approve', 'reject']);
-            Route::get('channels/{channel}/text-templates', [ChannelContentController::class, 'textTemplates'])->whereNumber('channel');
-            Route::post('channels/{channel}/text-templates', [ChannelContentController::class, 'storeTextTemplate'])->whereNumber('channel');
-            Route::put('channels/{channel}/text-templates/{template}', [ChannelContentController::class, 'updateTextTemplate'])->whereNumber(['channel', 'template']);
-            Route::post('channels/{channel}/text-templates/{template}/{decision}', [ChannelContentController::class, 'decideTextTemplate'])
-                ->whereNumber(['channel', 'template'])->whereIn('decision', ['approve', 'reject']);
             Route::get('channels/{channel}/plans', [ChannelContentController::class, 'plans'])->whereNumber('channel');
             Route::get('channels/{channel}/plan-job', [ChannelContentController::class, 'planJob'])->whereNumber('channel');
             Route::post('channels/{channel}/plan-jobs', [ChannelContentController::class, 'startPlanJob'])->whereNumber('channel');
@@ -267,7 +262,6 @@ Route::prefix('v1/channel-plan')->middleware(['throttle:api', 'channel-plan'])->
     Route::get('channels/{channel}/context', [ChannelPlanApiController::class, 'context'])->whereNumber('channel');
     Route::put('channels/{channel}/persona', [ChannelPlanApiController::class, 'persona'])->whereNumber('channel');
     Route::post('channels/{channel}/lineups', [ChannelPlanApiController::class, 'lineup'])->whereNumber('channel');
-    Route::post('channels/{channel}/text-templates', [ChannelPlanApiController::class, 'textTemplates'])->whereNumber('channel');
     Route::post('channels/{channel}/topics', [ChannelPlanApiController::class, 'topics'])->whereNumber('channel');
     Route::post('channels/{channel}/plans/{plan}/items', [ChannelPlanApiController::class, 'submitPlan'])->whereNumber(['channel', 'plan']);
     Route::post('posts/{post}/redo', [ChannelPlanApiController::class, 'redo'])->whereNumber('post');

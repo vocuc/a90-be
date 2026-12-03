@@ -351,11 +351,7 @@ class WorkerJobController extends Controller
 
     private function batchInfo(ImageBatchImage $image): array
     {
-        $batch = ImageBatch::query()->find($image->image_batch_id, ['id', 'title', 'hook_locked', 'outfit_tags', 'outfit_labels', 'outfit_mode', 'text_template_id']);
-        // Template chữ của kênh (đọc cả khi chủ shop đã bỏ template sau khi tạo lô: lô vẫn in theo kiểu đã chốt)
-        $template = $batch?->text_template_id
-            ? ChannelTextTemplate::query()->find($batch->text_template_id, ['id', 'name', 'style'])
-            : null;
+        $batch = ImageBatch::query()->find($image->image_batch_id, ['id', 'title', 'hook_locked', 'outfit_tags', 'outfit_labels', 'outfit_mode']);
 
         return [
             'id' => $image->image_batch_id,
@@ -365,15 +361,12 @@ class WorkerJobController extends Controller
             'hook_locked' => (bool) $batch?->hook_locked,
             'outfit_tags' => $batch?->outfit_tags ?? [],
             // Chữ từng ảnh outfit (outfit.texts của bài, 2026-11-24): phần tử 0 = ảnh outfit đầu tiên; worker in theo
-            // text_template. outfit_index = thứ tự ảnh outfit (1..), text = chữ của ảnh này ("" = không chữ)
+            // kiểu chữ cố định. outfit_index = thứ tự ảnh outfit (1..), text = chữ của ảnh này ("" = không chữ)
             'outfit_labels' => $batch?->outfit_labels ?? [],
             ...$this->outfitText($batch, $image->position),
             // 'product' (bài "Outfit - theo sản phẩm", 2026-11-24): chọn outfit OOTD cùng loại giày với product.shoe_type, vẽ
             // bằng Google Flow (ảnh sản phẩm + ảnh gốc outfit), giày đúng theo ảnh sản phẩm; null = lô thường (ChatGPT)
             'outfit_mode' => $batch?->outfit_mode,
-            // Worker phối đồ v2 in hook (title) lên ảnh bìa theo style này (style như ChannelTextTemplate); null = lô
-            // không có template chữ
-            'text_template' => $template ? ['id' => $template->id, 'name' => $template->name, 'style' => $template->style] : null,
             'position' => $image->position,
             'total' => ImageBatchImage::query()->where('image_batch_id', $image->image_batch_id)->count(),
         ];

@@ -53,7 +53,7 @@ class ChannelTest extends TestCase
             ->assertJsonPath('data.hashtags', ['giaynu', 'tet2027'])
             ->assertJsonPath('data.plan_days', 7)
             ->assertJsonPath('data.posts_per_day', 3)
-            ->assertJsonPath('data.missing', ['persona', 'time_slots', 'lineup', 'text_templates']);
+            ->assertJsonPath('data.missing', ['persona', 'time_slots', 'lineup']);
         $this->assertSame(3000, mb_strlen($first->json('data.requirements')), 'Yêu cầu cũ cắt về 3000 ký tự');
 
         // Kênh thứ hai: cài đặt mặc định, không chép lại (bỏ qua khi đang giới hạn 1 kênh / shop)
@@ -129,7 +129,7 @@ class ChannelTest extends TestCase
             ->assertJsonPath('data.requirements', 'Không dùng icon cuối tiêu đề')
             ->assertJsonPath('data.hashtags', ['tet2027', 'giaytet2027'])
             ->assertJsonMissingPath('data.title_max')
-            ->assertJsonPath('data.missing', ['lineup', 'text_templates']);
+            ->assertJsonPath('data.missing', ['lineup']);
         $this->assertSame(\App\Models\SocialPost::TITLE_MAX, Channel::query()->find($id)->aiSettings()['title_max']);
 
         $this->updateChannel($shop, $id, ['time_slots' => [['start' => '11:00', 'end' => '13:00'], ['start' => '12:30', 'end' => '14:00']]])

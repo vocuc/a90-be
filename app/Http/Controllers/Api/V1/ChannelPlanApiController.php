@@ -6,7 +6,6 @@ use App\Http\Middleware\EnsureChannelPlanToken;
 use App\Exceptions\BusinessException;
 use App\Http\Controllers\Controller;
 use App\Models\Channel;
-use App\Models\ChannelTextTemplate;
 use App\Models\ChannelTopic;
 use App\Models\ContentPlanItem;
 use App\Models\SocialPost;
@@ -58,21 +57,6 @@ class ChannelPlanApiController extends Controller
         $lineup = $this->plans->saveLineup($this->channel($request, $channel), $data['items'], true);
 
         return response()->json(['data' => ['id' => $lineup->id, 'status' => $lineup->status, 'items' => $lineup->items]], 201);
-    }
-
-    public function textTemplates(Request $request, int $channel): JsonResponse
-    {
-        $data = $request->validate([
-            'templates' => ['required', 'array', 'min:1', 'max:'.ChannelTextTemplate::SUGGEST_COUNT],
-            'templates.*.name' => ['required', 'string', 'max:100'],
-            'templates.*.sample_text' => ['nullable', 'string', 'max:150'],
-            ...ChannelTextTemplate::sampleKeyRules('templates.*.sample_keys'),
-            ...ChannelTextTemplate::styleRules('templates.*.style'),
-        ]);
-        $saved = $this->plans->saveTemplates($this->channel($request, $channel), $data['templates']);
-
-        return response()->json(['data' => $saved->map(fn ($t) => ['id' => $t->id, 'name' => $t->name, 'status' => $t->status,
-            'sample_keys' => $t->sample_keys])], 201);
     }
 
     /**

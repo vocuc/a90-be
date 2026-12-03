@@ -137,15 +137,6 @@ class Channel extends Model
         if (! array_filter($this->approvedLineup()?->sampleKeys() ?? [], [PostSamples::class, 'isEnabled'])) {
             $missing[] = 'lineup';
         }
-        // Tuyến có bài ảnh có chữ thì cần ít nhất 1 template chữ đã duyệt CÓ GẮN loại bài (template chưa gắn
-        // loại bài nào không dùng được)
-        // (Tuyến chỉ có bài không chữ, vd unboxing, thì không cần template)
-        $needsText = ! $this->approvedLineup() || array_intersect($this->approvedLineup()->sampleKeys(), ChannelTextTemplate::sampleKeyOptions());
-        if ($needsText && ! $this->textTemplates()->where('status', ChannelTextTemplate::APPROVED)->get()
-            ->contains(fn (ChannelTextTemplate $t) => ! empty($t->sample_keys))) {
-            $missing[] = 'text_templates';
-        }
-
         return $missing;
     }
 

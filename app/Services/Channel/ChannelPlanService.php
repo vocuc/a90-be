@@ -7,7 +7,6 @@ use App\Enums\SocialPostStatus;
 use App\Exceptions\BusinessException;
 use App\Models\Channel;
 use App\Models\ChannelLineup;
-use App\Models\ChannelTextTemplate;
 use App\Models\ChannelTopic;
 use App\Models\ContentPlan;
 use App\Models\ContentPlanItem;
@@ -88,7 +87,7 @@ class ChannelPlanService
             }
             // Tính lại slot theo cấu hình hiện tại (đã đổi số bài / khung giờ) rồi lưu để gửi bài đúng index
             $plan = $this->refitSlots($fill);
-        } elseif (! $redoOnly && ! $draft && ! array_intersect($missing, ['worker', 'time_slots', 'lineup', 'text_templates'])) {
+        } elseif (! $redoOnly && ! $draft && ! array_intersect($missing, ['worker', 'time_slots', 'lineup'])) {
             $plan = $this->preparingPlan($channel);
         }
         $lineup = $channel->approvedLineup();
@@ -130,9 +129,6 @@ class ChannelPlanService
                     'disabled' => array_values(array_filter($lineup->sampleKeys(), fn ($k) => ! PostSamples::isEnabled($k)))] : null,
                 'pending' => $channel->lineups()->where('status', ChannelLineup::PENDING)->latest('id')->get(['id', 'items', 'created_at']),
             ],
-            'text_templates' => $channel->textTemplates()->whereIn('status', [ChannelTextTemplate::APPROVED, ChannelTextTemplate::PENDING])
-                // sample_keys: loại bài viết mẫu được dùng template (rỗng = không dùng được)
-                ->orderBy('id')->get(['id', 'name', 'status', 'style', 'sample_keys', 'sample_text']),
             'post_samples' => array_values(array_intersect_key(PostSamples::all(), array_flip($usedKeys))),
             'all_post_samples' => array_map(fn ($s) => ['key' => $s['key'], 'name' => $s['name'], 'group' => $s['group'], 'goal' => $s['goal'], 'formats' => $s['formats']], array_values(PostSamples::enabled())),
             // Không gửi ảnh / sản phẩm (tối ưu token, chu-de-va-tag-san-pham.txt mục 5): lệnh lấy sản phẩm đã gắn tag
@@ -538,25 +534,6 @@ class ChannelPlanService
         return $lineup;
     }
 
-    /**
-     * Lệnh lưu template chữ (6 mẫu). Theo công tắc tự duyệt.
-     *
-     * @param  array<int, array{name: string, style: array, sample_keys?: ?array, sample_text?: ?string}>  $templates
-     * @return Collection<int, ChannelTextTemplate>
-     */
-    public function saveTemplates(Channel $channel, array $templates): Collection
-    {
-        $status = $channel->auto_approve_templates ? ChannelTextTemplate::APPROVED : ChannelTextTemplate::PENDING;
-
-        return DB::transaction(fn () => collect($templates)->map(fn ($t) => $channel->textTemplates()->create([
-            'name' => Str::limit(trim((string) $t['name']), 100, ''),
-            'status' => $status,
-            'style' => ChannelTextTemplate::cleanStyle($t['style']),
-            'sample_keys' => ChannelTextTemplate::cleanSampleKeys($t['sample_keys'] ?? []),
-            'sample_text' => isset($t['sample_text']) ? Str::limit(trim((string) $t['sample_text']), 150, '') : null,
-        ])));
-    }
-
     // ------------------------------------------------------------------ Nhận bài kế hoạch
 
     /**
@@ -727,9 +704,6 @@ class ChannelPlanService
             if (($sample['cover_collage'] ?? false) && ! ContentJobService::hasWorker($channel->user_id)) {
                 $errors[] = 'Shop chưa được gắn worker dựng nội dung (content-worker), không dựng được bìa bài này.';
             }
-            // Hook in lên ảnh bìa theo template chữ của kênh (worker phối đồ v2, người dùng chốt 2026-11-21). Bài
-            // no_text_template (shoe_by_style, 2026-12-02): content-worker dựng theo mẫu cố định, không cần template chữ
-            $textTemplateId = empty($sample['no_text_template']) ? $this->approvedTemplateId($channel, $raw, $sampleKey, $errors) : null;
             $signature = self::signature($sampleKey, $hook, []);
             if (in_array($signature, $signatures, true)) {
                 $errors[] = 'Trùng hook với bài lô phối đồ khác của kênh. Đổi hook.';
@@ -746,7 +720,7 @@ class ChannelPlanService
                 'images' => [],
                 'outfit' => $outfit,
                 'product_batch' => null,
-                'text_template_id' => $textTemplateId,
+                'text_template_id' => null, // bỏ template chữ 2026-12-03: worker in theo kiểu cố định của dạng bài
                 ...$this->caption($channel, $raw),
                 '_signature' => $signature,
                 '_topic' => $topic,
@@ -846,11 +820,6 @@ class ChannelPlanService
             $errors[] = 'Shop chưa được gắn worker dựng nội dung (content-worker), không dựng được bài ảnh có chữ.';
         }
 
-        $textTemplateId = null;
-        if ($hasText && $format === ContentPlanItem::FORMAT_PHOTO) {
-            $textTemplateId = $this->approvedTemplateId($channel, $raw, $sampleKey, $errors);
-        }
-
         // Không trùng y hệt (cùng bộ ảnh + bài viết mẫu + hook)
         $signature = self::signature($sampleKey, $hook, array_column($parsed, 'output_id'));
         if (in_array($signature, $signatures, true)) {
@@ -869,7 +838,7 @@ class ChannelPlanService
             'images' => $parsed,
             'outfit' => null,
             'product_batch' => null,
-            'text_template_id' => $textTemplateId,
+            'text_template_id' => null, // bỏ template chữ 2026-12-03: worker in theo kiểu cố định của dạng bài
             ...$this->caption($channel, $raw),
             '_signature' => $signature,
             '_topic' => $topic,
@@ -921,30 +890,6 @@ class ChannelPlanService
             .'). Mỗi sản phẩm chỉ 1 bài / kỳ, chọn sản phẩm khác.';
     }
 
-    /**
-     * Template chữ của bài: phải ĐÃ DUYỆT và GẮN với loại bài viết mẫu $sampleKey (template chưa gắn loại bài nào không
-     * dùng được, người dùng chốt 2026-11-21). Gửi text_template_id sai -> lỗi; bỏ trống -> template hợp lệ đầu tiên.
-     */
-    private function approvedTemplateId(Channel $channel, array $raw, string $sampleKey, array &$errors): ?int
-    {
-        $usable = fn () => $channel->textTemplates()->where('status', ChannelTextTemplate::APPROVED)->forSample($sampleKey);
-        $wanted = (int) ($raw['text_template_id'] ?? 0);
-        if ($wanted) {
-            $id = $usable()->whereKey($wanted)->value('id');
-            if (! $id) {
-                $errors[] = "text_template_id {$wanted} không phải template chữ đã duyệt gắn với bài viết mẫu \"{$sampleKey}\".";
-            }
-
-            return $id;
-        }
-        $id = $usable()->orderBy('id')->value('id');
-        if (! $id) {
-            $errors[] = "Chưa có template chữ đã duyệt gắn với bài viết mẫu \"{$sampleKey}\" (chủ shop gắn loại bài ở tab Template chữ).";
-        }
-
-        return $id;
-    }
-
     /** Caption theo cài đặt AI của kênh: tiêu đề / nội dung cắt theo giới hạn, hashtag chỉ giữ cái trong kho (tối đa N). */
     private function caption(Channel $channel, array $raw): array
     {
@@ -964,7 +909,7 @@ class ChannelPlanService
     /**
      * Bài lấy ảnh bằng lô phối đồ: outfit.count = tổng số ảnh của lô (gồm 1 bìa), trong khoảng slide của bài viết mẫu và
      * giới hạn lô phối đồ; outfit.product_id (không bắt buộc) = sản phẩm đang hoạt động có ảnh của shop. Shop phải được
-     * gắn worker phối đồ. Chỉ bài ảnh, A51 không chèn chữ: worker phối đồ in hook lên ảnh bìa theo text_template_id của bài.
+     * gắn worker phối đồ. Chỉ bài ảnh, A51 không chèn chữ: worker phối đồ in hook lên ảnh bìa theo kiểu chữ cố định.
      * outfit.texts (tuỳ chọn, mọi bài lô phối đồ, 2026-11-24; tên cũ outfit.labels): đúng count - 1 chữ theo thứ tự ảnh
      * outfit, "" = ảnh không chữ; worker in theo template chữ.
      *
@@ -1919,57 +1864,7 @@ class ChannelPlanService
         });
     }
 
-    /**
-     * Chủ shop bỏ (từ chối) 1 template chữ: bài chưa được worker nhận đang dùng template đó chuyển sang template đã duyệt
-     * khác của kênh rồi chèn chữ lại; bài kế hoạch chưa duyệt cũng đổi template. Không còn template đã duyệt nào khác mà
-     * template đang được dùng -> 409 (để bài không mất kiểu chữ). Trả số bài đăng đã chuyển.
-     */
-    public function retireTemplate(Channel $channel, ChannelTextTemplate $template): int
-    {
-        return DB::transaction(function () use ($channel, $template) {
-            $postIds = SocialPostImage::query()
-                ->where('text_template_id', $template->id)
-                ->whereNotNull('overlay_text')
-                ->whereHas('post', fn ($q) => $q->where('channel_id', $channel->id)
-                    ->whereIn('status', [SocialPostStatus::Generating, SocialPostStatus::PendingReview, SocialPostStatus::Queued]))
-                ->distinct()->pluck('social_post_id');
-            $items = ContentPlanItem::query()->where('text_template_id', $template->id)->where('status', ContentPlanItem::DRAFT)
-                ->whereHas('plan', fn ($q) => $q->where('channel_id', $channel->id));
-            // Template thay thế: template đã duyệt khác GẮN CÙNG loại bài viết mẫu với bài / bài kế hoạch
-            $others = $channel->textTemplates()->where('status', ChannelTextTemplate::APPROVED)
-                ->whereKeyNot($template->id)->orderBy('id')->get();
-            $replacementFor = fn (?string $key) => ($key ? $others->first(fn (ChannelTextTemplate $t) => $t->usableFor($key)) : $others->first())?->id;
-            $posts = SocialPost::query()->whereIn('id', $postIds)->get(['id', 'sample_key']);
-            $planItems = (clone $items)->get(['id', 'sample_key']);
-            $uncovered = $posts->pluck('sample_key')->merge($planItems->pluck('sample_key'))->unique()
-                ->reject(fn ($key) => $replacementFor($key))->values();
-            if ($uncovered->isNotEmpty()) {
-                $names = $uncovered->map(fn ($key) => $key ? (PostSamples::get($key)['name'] ?? $key) : 'không loại')->implode(', ');
-                throw new BusinessException('TEXT_TEMPLATE_IN_USE',
-                    "Template này đang được bài chưa đăng dùng (loại bài: {$names}). Gắn loại bài đó cho 1 template đã duyệt khác trước khi bỏ template này.", 409);
-            }
-
-            $template->update(['status' => ChannelTextTemplate::REJECTED]);
-            foreach ($planItems as $item) {
-                ContentPlanItem::query()->whereKey($item->id)->update(['text_template_id' => $replacementFor($item->sample_key)]);
-            }
-            $moved = [];
-            foreach ($posts as $row) {
-                $post = SocialPost::query()->lockForUpdate()->find($row->id);
-                if (! $post) {
-                    continue;
-                }
-                $moved[$post->id] = $replacementFor($post->sample_key);
-                $post->images()->where('text_template_id', $template->id)->update(['text_template_id' => $moved[$post->id]]);
-                $this->contentJobs->queueForPost($post);
-            }
-            $this->audit->log('channel_text_template.retire', $template, ['moved_posts' => $postIds->count(), 'replacements' => $moved]);
-
-            return $postIds->count();
-        });
-    }
-
-    /** Chủ shop sửa chữ trên ảnh / template chữ của bài -> chèn lại (mục 5.10). */
+    /** Chủ shop sửa chữ trên ảnh của bài -> chèn lại (mục 5.10). */
     public function updateOverlays(SocialPost $post, array $rows): SocialPost
     {
         if (! in_array($post->status, [SocialPostStatus::Generating, SocialPostStatus::PendingReview, SocialPostStatus::Queued], true)) {
@@ -1978,13 +1873,10 @@ class ChannelPlanService
         if ($post->isVideo()) {
             throw new BusinessException('VIDEO_NO_OVERLAY', 'Bài video không chèn chữ.', 422);
         }
-        $channel = $post->channel ?? throw new BusinessException('POST_NO_CHANNEL', 'Bài không thuộc kênh nào.', 409);
-        // Chỉ template đã duyệt gắn với loại bài viết mẫu của bài
-        $approved = $channel->textTemplates()->where('status', ChannelTextTemplate::APPROVED)->orderBy('id')->get()
-            ->filter(fn (ChannelTextTemplate $t) => ! $post->sample_key || $t->usableFor($post->sample_key))
-            ->pluck('id')->values()->all();
+        $post->channel ?? throw new BusinessException('POST_NO_CHANNEL', 'Bài không thuộc kênh nào.', 409);
 
-        return DB::transaction(function () use ($post, $rows, $approved) {
+        // Bỏ template chữ 2026-12-03: chỉ sửa chữ, kiểu chữ do content-worker quyết định theo dạng bài
+        return DB::transaction(function () use ($post, $rows) {
             $post = SocialPost::query()->lockForUpdate()->findOrFail($post->id);
             $images = $post->images()->get()->keyBy('id');
             foreach ($rows as $row) {
@@ -1993,14 +1885,7 @@ class ChannelPlanService
                     throw ValidationException::withMessages(['overlays' => 'Ảnh '.($row['image_id'] ?? '?').' không thuộc bài.']);
                 }
                 $text = trim((string) ($row['text'] ?? '')) ?: null;
-                $templateId = $text ? (int) ($row['text_template_id'] ?? $image->text_template_id ?? 0) : null;
-                if ($text && ! in_array($templateId, $approved, true)) {
-                    $templateId = $approved[0] ?? null;
-                    if (! $templateId) {
-                        throw new BusinessException('TEXT_TEMPLATE_REQUIRED', 'Chưa có template chữ đã duyệt gắn với loại bài này.', 409);
-                    }
-                }
-                $image->update(['overlay_text' => $text ? Str::limit($text, 150, '') : null, 'text_template_id' => $templateId]);
+                $image->update(['overlay_text' => $text ? Str::limit($text, 150, '') : null]);
             }
             $post->queuePlatforms();
             $post->syncStatus();

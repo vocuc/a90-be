@@ -6,7 +6,6 @@ use App\Exceptions\BusinessException;
 use App\Http\Controllers\Controller;
 use App\Models\Channel;
 use App\Models\ChannelLineup;
-use App\Models\ChannelTextTemplate;
 use App\Models\ChannelTopic;
 use App\Models\ContentPlan;
 use App\Models\ContentPlanItem;
@@ -142,82 +141,6 @@ class ChannelContentController extends Controller
         return response()->json(['data' => $this->lineup($this->plans->decideLineup($model, $decision === 'approve'))]);
     }
 
-    // ---- Template chữ ----
-
-    public function textTemplates(Request $request, int $channel): JsonResponse
-    {
-        $channel = $this->channel($request, $channel);
-
-        return response()->json([
-            'data' => $channel->textTemplates()->where('status', '!=', ChannelTextTemplate::REJECTED)->orderBy('id')->get()
-                ->map(fn ($t) => $this->template($t)),
-            'meta' => [
-                'fonts' => ChannelTextTemplate::FONTS,
-                'positions' => ChannelTextTemplate::POSITIONS,
-                'backgrounds' => ChannelTextTemplate::BACKGROUNDS,
-                'aligns' => ChannelTextTemplate::ALIGNS,
-                // Loại bài viết mẫu gắn được template (bài ảnh); in_lineup: có trong tuyến nội dung đã duyệt của kênh
-                'post_samples' => $this->templateSampleOptions($channel),
-                'preview_image' => $this->previewImage($channel),
-            ],
-        ]);
-    }
-
-    /** Chủ shop tự thêm template chữ: được duyệt luôn (do chính chủ shop tạo). */
-    public function storeTextTemplate(Request $request, int $channel): JsonResponse
-    {
-        $channelModel = $this->channel($request, $channel);
-        $data = $request->validate([
-            'name' => ['required', 'string', 'max:100'],
-            'sample_text' => ['nullable', 'string', 'max:150'],
-            ...ChannelTextTemplate::sampleKeyRules('sample_keys'),
-            ...ChannelTextTemplate::styleRules('style'),
-        ], ['name.required' => 'Đặt tên cho template.']);
-        $model = $channelModel->textTemplates()->create([
-            'name' => trim($data['name']),
-            'sample_text' => isset($data['sample_text']) ? trim($data['sample_text']) : null,
-            'style' => ChannelTextTemplate::cleanStyle($data['style']),
-            'sample_keys' => ChannelTextTemplate::cleanSampleKeys($data['sample_keys'] ?? []),
-            'status' => ChannelTextTemplate::APPROVED,
-        ]);
-
-        return response()->json(['data' => $this->template($model)], 201);
-    }
-
-    public function updateTextTemplate(Request $request, int $channel, int $template): JsonResponse
-    {
-        $model = $this->channel($request, $channel)->textTemplates()->findOrFail($template);
-        $data = $request->validate([
-            'name' => ['sometimes', 'required', 'string', 'max:100'],
-            'sample_text' => ['sometimes', 'nullable', 'string', 'max:150'],
-            ...($request->has('sample_keys') ? ChannelTextTemplate::sampleKeyRules('sample_keys') : []),
-            ...($request->has('style') ? ChannelTextTemplate::styleRules('style') : []),
-        ]);
-        $model->update([
-            ...(isset($data['name']) ? ['name' => trim($data['name'])] : []),
-            ...(array_key_exists('sample_text', $data) ? ['sample_text' => $data['sample_text']] : []),
-            ...(isset($data['style']) ? ['style' => ChannelTextTemplate::cleanStyle($data['style'])] : []),
-            ...($request->has('sample_keys') ? ['sample_keys' => ChannelTextTemplate::cleanSampleKeys($data['sample_keys'] ?? [])] : []),
-        ]);
-
-        return response()->json(['data' => $this->template($model)]);
-    }
-
-    public function decideTextTemplate(Request $request, int $channel, int $template, string $decision): JsonResponse
-    {
-        $channelModel = $this->channel($request, $channel);
-        $model = $channelModel->textTemplates()->findOrFail($template);
-        $moved = 0;
-        if ($decision === 'approve') {
-            $model->update(['status' => ChannelTextTemplate::APPROVED]);
-        } else {
-            // Bài đang dùng template này chuyển sang template đã duyệt khác + chèn chữ lại (không để bài mất chữ hook)
-            $moved = $this->plans->retireTemplate($channelModel, $model);
-        }
-
-        return response()->json(['data' => [...$this->template($model->fresh()), 'moved_posts' => $moved]]);
-    }
-
     // ---- Kỳ kế hoạch ----
 
     public function plans(Request $request, int $channel): JsonResponse
@@ -303,7 +226,6 @@ class ChannelContentController extends Controller
             'product_batch' => ['nullable', 'array'],
             'product_batch.product_id' => ['nullable', 'integer'],
             'images.*.text' => ['nullable', 'string', 'max:150'],
-            'text_template_id' => ['nullable', 'integer'],
             'title' => ['nullable', 'string', 'max:'.SocialPost::TITLE_MAX],
             'content' => ['nullable', 'string', 'max:'.SocialPost::CONTENT_MAX],
             'hashtags' => ['nullable', 'array', 'max:'.SocialPost::MAX_HASHTAGS],
@@ -370,7 +292,6 @@ class ChannelContentController extends Controller
             'overlays' => ['required', 'array', 'min:1', 'max:'.SocialPost::MAX_IMAGES],
             'overlays.*.image_id' => ['required', 'integer'],
             'overlays.*.text' => ['nullable', 'string', 'max:150'],
-            'overlays.*.text_template_id' => ['nullable', 'integer'],
         ]);
 
         return response()->json(['data' => $this->calendarPost($this->plans->updateOverlays($model, $data['overlays'])->load('images.output'))]);
@@ -543,16 +464,6 @@ class ChannelContentController extends Controller
             ?? throw new BusinessException('NOT_FOUND', 'Không tìm thấy bài đăng.', 404);
     }
 
-    /** 1 ảnh sản phẩm của shop để xem trước template chữ. */
-    private function previewImage(Channel $channel): ?string
-    {
-        $output = GenerationOutput::query()->usable()
-            ->whereHas('generation', fn ($q) => $q->where('user_id', $channel->user_id))
-            ->latest('id')->first();
-
-        return $output ? $this->media->url($output->thumbPathOrOriginal()) : null;
-    }
-
     private function lineup(ChannelLineup $lineup): array
     {
         return [
@@ -562,22 +473,6 @@ class ChannelContentController extends Controller
             'approved_at' => $lineup->approved_at,
             'created_at' => $lineup->created_at,
         ];
-    }
-
-    private function template(ChannelTextTemplate $t): array
-    {
-        return ['id' => $t->id, 'name' => $t->name, 'status' => $t->status, 'style' => $t->style,
-            'sample_keys' => $t->sample_keys ?? [], 'sample_text' => $t->sample_text];
-    }
-
-    /** Loại bài viết mẫu (bài ảnh) chủ shop gắn được cho template chữ; bài trong tuyến đã duyệt xếp trước. */
-    private function templateSampleOptions(Channel $channel): array
-    {
-        $lineup = $channel->approvedLineup()?->sampleKeys() ?? [];
-
-        return collect(ChannelTextTemplate::sampleKeyOptions())
-            ->map(fn ($key) => ['key' => $key, 'name' => PostSamples::get($key)['name'], 'in_lineup' => in_array($key, $lineup, true)])
-            ->sortBy(fn ($o) => $o['in_lineup'] ? 0 : 1)->values()->all();
     }
 
     private function planSummary(ContentPlan $p): array
