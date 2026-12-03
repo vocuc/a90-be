@@ -396,20 +396,22 @@ class ShippingOrderTest extends TestCase
         ]);
     }
 
-    public function test_sync_statuses_only_touches_own_submitted_orders_within_5_days(): void
+    public function test_sync_statuses_only_touches_own_submitted_orders_within_20_days(): void
     {
         $user = $this->connectedCreator();
         $recent = $this->submittedOrder($user, 'RECENT');
         $unchanged = $this->submittedOrder($user, 'SAME', extra: ['ghn_status' => 'delivering']);
-        $old = $this->submittedOrder($user, 'OLD', daysAgo: 6);
+        $old = $this->submittedOrder($user, 'OLD', daysAgo: 21);
+        $older = $this->submittedOrder($user, 'D19', daysAgo: 19);
         $draft = $this->submittedOrder($user, 'DRAFT', extra: ['status' => 'draft']);
         $others = $this->submittedOrder($this->connectedCreator(), 'OTHER');
 
         $this->actingAs($user)->postJson('/api/v1/creator/shipping-orders/sync-statuses')
-            ->assertOk()->assertExactJson(['data' => ['total' => 2, 'updated' => 1, 'failed' => 0]]);
+            ->assertOk()->assertExactJson(['data' => ['total' => 3, 'updated' => 2, 'failed' => 0]]);
 
         $this->assertSame('delivering', $recent->fresh()->ghn_status);
         $this->assertSame('delivering', $unchanged->fresh()->ghn_status);
+        $this->assertSame('delivering', $older->fresh()->ghn_status, 'Đơn 19 ngày trước vẫn được cập nhật');
         foreach ([$old, $draft, $others] as $skipped) {
             $this->assertNull($skipped->fresh()->ghn_status);
         }

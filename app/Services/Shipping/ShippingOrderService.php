@@ -25,7 +25,7 @@ class ShippingOrderService
     private const IMAGE_MAX_SIDE = 2400;
 
     /** Nút "Cập nhật trạng thái": chỉ lấy lại trạng thái các đơn gửi GHN trong số ngày này. */
-    private const STATUS_SYNC_DAYS = 5;
+    private const STATUS_SYNC_DAYS = 20; // người dùng đổi 5 -> 20 ngày (2026-12-03)
 
     private const MIME_TYPES = ['webp' => 'image/webp', 'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'png' => 'image/png'];
 
