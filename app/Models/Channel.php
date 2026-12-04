@@ -172,10 +172,13 @@ class Channel extends Model
         return $this->hasMany(ChannelTextTemplate::class);
     }
 
-    /** Chủ đề của kênh (a90-fe note/xay-kenh-tiktok/chu-de-va-tag-san-pham.txt mục 4). */
+    /**
+     * Chủ đề kênh dùng được = chủ đề của SHOP, chung mọi kênh (2026-12-04; a90-fe note/xay-kenh-tiktok/chu-de-va-tag-san-pham.txt
+     * mục 4). Tạo qua quan hệ này -> chủ đề của shop (user_id = chủ kênh).
+     */
     public function topics(): HasMany
     {
-        return $this->hasMany(ChannelTopic::class);
+        return $this->hasMany(ChannelTopic::class, 'user_id', 'user_id');
     }
 
     public function plans(): HasMany

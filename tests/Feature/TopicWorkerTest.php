@@ -38,7 +38,7 @@ class TopicWorkerTest extends TestCase
 
     private function start(array $body = ['count' => 5, 'note' => 'Tập trung Tết'])
     {
-        return $this->actingAs($this->shop)->postJson("/api/v1/creator/channels/{$this->channel->id}/topic-jobs", $body);
+        return $this->actingAs($this->shop)->postJson("/api/v1/creator/topic-jobs", $body);
     }
 
     private function worker(string $token, string $method, string $uri, array $body = [])
@@ -52,19 +52,24 @@ class TopicWorkerTest extends TestCase
     {
         $this->start()->assertStatus(409)->assertJsonPath('code', 'TOPIC_WORKER_REQUIRED');
         [, $token] = $this->topicWorker();
+        $second = $this->channelFor($this->shop, null, ['persona' => ['age_range' => '30-40']]);
         $this->channel->topics()->create(['name' => 'Đi làm', 'source' => 'owner', 'status' => 'active']);
         Product::query()->create(['user_id' => $this->shop->id, 'name' => 'A', 'tags' => ['kieu' => 'giaycaogot', 'dip' => ['tet']]]);
 
         $this->start(['count' => 0])->assertStatus(422);
         $this->start()->assertCreated()->assertJsonPath('data.status', 'queued')->assertJsonPath('data.count', 5);
         $this->start()->assertStatus(409)->assertJsonPath('code', 'TOPIC_JOB_RUNNING');
-        $this->actingAs($this->shop)->getJson("/api/v1/creator/channels/{$this->channel->id}/topics")->assertOk()
+        $this->actingAs($this->shop)->getJson("/api/v1/creator/topics")->assertOk()
             ->assertJsonPath('data.topic_worker', true)->assertJsonPath('data.job.status', 'queued');
 
         $job = $this->worker($token, 'GET', '')->assertOk()->assertJsonPath('data.type', 'topic')->json('data');
         $this->assertSame(5, $job['request']['count']);
         $this->assertSame('Tập trung Tết', $job['request']['note']);
         $this->assertSame('Đi làm', $job['request']['existing_topics'][0]['name']);
+        // Chủ đề chung mọi kênh: gửi chân dung từng kênh của shop
+        $this->assertSame([$this->channel->id, $second->id], array_column($job['request']['channels'], 'id'));
+        $this->assertSame('20-30', $job['request']['channels'][0]['persona']['age_range']);
+        $this->assertSame('30-40', $job['request']['channels'][1]['persona']['age_range']);
         $this->assertArrayNotHasKey('categories', $job['request']);
         $this->assertSame(1, $job['request']['product_tags']['counts']['kieu']['giaycaogot']);
         $this->assertNotEmpty($job['request']['holidays']);
@@ -86,8 +91,11 @@ class TopicWorkerTest extends TestCase
         $this->assertSame('active', $topic->status);
         $this->assertSame('Đi chúc Tết nhà nội ngoại, sang mà đi cả ngày được', $topic->note);
         $this->assertNull(ChannelTopic::query()->where('name', 'Đi hẹn hò')->value('note'));
-        $this->actingAs($this->shop)->getJson("/api/v1/creator/channels/{$this->channel->id}/topics")->assertOk()
+        $this->actingAs($this->shop)->getJson("/api/v1/creator/topics")->assertOk()
             ->assertJsonPath('data.job.status', 'completed')->assertJsonPath('data.job.result.created', 2);
+        // Chủ đề thuộc shop: kênh nào cũng thấy
+        $this->assertSame($this->shop->id, $topic->user_id);
+        $this->assertEqualsCanonicalizing(['Đi chúc Tết', 'Đi hẹn hò', 'Đi làm'], $second->topics()->pluck('name')->all());
         // Đã xong -> bấm lượt mới được
         $this->start()->assertCreated();
     }
@@ -106,7 +114,7 @@ class TopicWorkerTest extends TestCase
         $this->worker($token, 'POST', "/{$id}", ['status' => 'failed', 'error_code' => 'CLAUDE_ERROR'])->assertStatus(409);
 
         $this->worker($other, 'POST', "/{$id}", ['status' => 'failed', 'error_code' => 'CLAUDE_ERROR', 'error_message' => 'Claude lỗi'])->assertOk();
-        $this->actingAs($this->shop)->getJson("/api/v1/creator/channels/{$this->channel->id}/topics")
+        $this->actingAs($this->shop)->getJson("/api/v1/creator/topics")
             ->assertJsonPath('data.job.status', 'failed')->assertJsonPath('data.job.error_message', 'Claude lỗi');
         $this->assertSame(0, ChannelTopic::query()->count());
     }

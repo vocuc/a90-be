@@ -8,6 +8,7 @@ use App\Models\ChannelTextTemplate;
 use App\Models\ContentJob;
 use App\Models\SocialPost;
 use App\Models\SocialPostImage;
+use App\Models\User;
 use App\Models\Worker;
 use App\Services\MediaStorage;
 use App\Support\PostSamples;
@@ -92,6 +93,8 @@ class ContentJobService
     {
         return DB::transaction(function () use ($worker) {
             $job = ContentJob::query()
+                // Tài khoản tạm dừng worker: không giao việc mới
+                ->whereNotIn('user_id', User::workersPausedIds())
                 ->where(fn ($q) => $q->where('worker_id', $worker->id)
                     ->orWhereIn('user_id', DB::table('worker_user')->select('user_id')->where('worker_id', $worker->id)))
                 ->where(fn ($q) => $q->where('status', ContentJob::QUEUED)

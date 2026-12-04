@@ -227,14 +227,14 @@ class ProductTagTopicTest extends TestCase
         $planId = $context['plan']['id'];
 
         // Chủ shop xây dựng chủ đề thủ công (lệnh chỉ dùng chủ đề có sẵn)
-        $this->actingAs($this->shop)->postJson("/api/v1/creator/channels/{$this->channel->id}/topics", ['name' => '  Đi chúc Tết ', 'note' => ' Sang mà đi cả ngày được ', 'tags' => ['dip' => ['tet']]])
+        $this->actingAs($this->shop)->postJson("/api/v1/creator/topics", ['name' => '  Đi chúc Tết ', 'note' => ' Sang mà đi cả ngày được ', 'tags' => ['dip' => ['tet']]])
             ->assertCreated()->assertJsonPath('data.name', 'Đi chúc Tết')->assertJsonPath('data.source', 'owner')
             ->assertJsonPath('data.note', 'Sang mà đi cả ngày được')->assertJsonMissingPath('data.tags');
-        $this->actingAs($this->shop)->postJson("/api/v1/creator/channels/{$this->channel->id}/topics", ['name' => 'đi chúc tết'])->assertStatus(422);
-        $this->actingAs($this->shop)->postJson("/api/v1/creator/channels/{$this->channel->id}/topics", ['name' => 'Ghi chú dài', 'note' => str_repeat('a', 1001)])
+        $this->actingAs($this->shop)->postJson("/api/v1/creator/topics", ['name' => 'đi chúc tết'])->assertStatus(422);
+        $this->actingAs($this->shop)->postJson("/api/v1/creator/topics", ['name' => 'Ghi chú dài', 'note' => str_repeat('a', 1001)])
             ->assertStatus(422)->assertJsonValidationErrors('note');
         $topic = ChannelTopic::query()->sole();
-        $this->actingAs($this->shop)->putJson("/api/v1/creator/channels/{$this->channel->id}/topics/{$topic->id}", ['note' => '  '])
+        $this->actingAs($this->shop)->putJson("/api/v1/creator/topics/{$topic->id}", ['note' => '  '])
             ->assertOk()->assertJsonPath('data.note', null);
         $base = "/api/v1/creator/channels/{$this->channel->id}";
 
@@ -259,17 +259,17 @@ class ProductTagTopicTest extends TestCase
         $this->assertSame(['closeup' => 1, 'this_or_that' => 1], $topics[0]['posts']);
         // Tab Chủ đề: hook đã viết theo chủ đề (bài đăng), mới trước; context lệnh không có hooks (tối ưu token)
         $this->assertArrayNotHasKey('hooks', $topics[0]);
-        $tab = $this->actingAs($this->shop)->getJson("/api/v1/creator/channels/{$this->channel->id}/topics")->assertOk()->json('data.topics');
+        $tab = $this->actingAs($this->shop)->getJson("/api/v1/creator/topics")->assertOk()->json('data.topics');
         $withHooks = collect($tab)->firstWhere('id', $topics[0]['id']);
         $this->assertCount(2, $withHooks['hooks']);
         $this->assertSame('post', $withHooks['hooks'][0]['kind']);
         $this->assertNotEmpty($withHooks['hooks'][0]['hook']);
 
         // Chủ shop xem / sửa / tạm tắt chủ đề
-        $this->actingAs($this->shop)->getJson("/api/v1/creator/channels/{$this->channel->id}/topics")->assertOk()
+        $this->actingAs($this->shop)->getJson("/api/v1/creator/topics")->assertOk()
             ->assertJsonPath('data.topics.0.name', 'Đi chúc Tết')->assertJsonPath('data.topics.0.note', null)
             ->assertJsonMissingPath('data.tag_options');
-        $this->actingAs($this->shop)->putJson("/api/v1/creator/channels/{$this->channel->id}/topics/{$topic->id}", ['status' => 'paused', 'note' => 'Ưu tiên cao gót vừa, màu đỏ / kem'])
+        $this->actingAs($this->shop)->putJson("/api/v1/creator/topics/{$topic->id}", ['status' => 'paused', 'note' => 'Ưu tiên cao gót vừa, màu đỏ / kem'])
             ->assertOk()->assertJsonPath('data.status', 'paused')->assertJsonPath('data.source', 'owner');
         $this->assertSame('Ưu tiên cao gót vừa, màu đỏ / kem', $topic->fresh()->note);
         $this->assertSame([], $this->api('GET', "channels/{$this->channel->id}/context")->json('data.topics'));
@@ -295,10 +295,10 @@ class ProductTagTopicTest extends TestCase
         $item = $this->actingAs($this->shop)->getJson("{$base}/plans/{$planId}")->assertOk()->json('data.items.0');
         $this->assertSame('Đi làm', $item['topic']);
 
-        // Kênh của shop khác -> 404
-        $this->actingAs($this->creator())->deleteJson("{$base}/topics/{$topic->id}")->assertNotFound();
+        // Chủ đề của shop khác -> 404
+        $this->actingAs($this->creator())->deleteJson("/api/v1/creator/topics/{$topic->id}")->assertNotFound();
 
-        $this->actingAs($this->shop)->deleteJson("{$base}/topics/{$topic->id}")->assertNoContent();
+        $this->actingAs($this->shop)->deleteJson("/api/v1/creator/topics/{$topic->id}")->assertNoContent();
         $this->assertNull(ChannelTopic::query()->find($topic->id));
         $this->assertNotNull($other->fresh());
         // Bài đăng / bài kế hoạch giữ nguyên, chủ đề không xác định

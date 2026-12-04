@@ -148,6 +148,8 @@ class SocialPublishJobService
             $post = SocialPost::query()
                 ->where('status', SocialPostStatus::Queued)
                 ->where('worker_id', $worker->id)
+                // Tài khoản tạm dừng worker: bài đến giờ vẫn chờ, bật lại thì đăng
+                ->whereNotIn('user_id', User::workersPausedIds())
                 ->where('scheduled_at', '<=', now())
                 ->orderBy('scheduled_at')
                 ->orderBy('id')

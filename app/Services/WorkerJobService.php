@@ -8,6 +8,7 @@ use App\Exceptions\BusinessException;
 use App\Models\Generation;
 use App\Models\GenerationOutput;
 use App\Models\ImageJob;
+use App\Models\User;
 use App\Models\Worker;
 use App\Models\WorkerJob;
 use Illuminate\Http\UploadedFile;
@@ -46,6 +47,8 @@ class WorkerJobService
                 ->select('id')
                 ->whereIn('kind', $kinds)
                 ->whereIn('user_id', DB::table('worker_user')->select('user_id')->where('worker_id', $worker->id))
+                // Tài khoản tạm dừng worker: không giao việc mới
+                ->whereNotIn('user_id', User::workersPausedIds())
                 ->where(fn ($q) => $q->whereNull('generations.worker_id')
                     ->orWhere('generations.worker_id', $worker->id)
                     ->orWhereNotExists(fn ($chosen) => $chosen->from('workers')

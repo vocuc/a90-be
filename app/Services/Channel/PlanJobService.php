@@ -6,6 +6,7 @@ use App\Exceptions\BusinessException;
 use App\Models\Channel;
 use App\Models\ContentPlan;
 use App\Models\PlanJob;
+use App\Models\User;
 use App\Models\Worker;
 use App\Models\WorkerJob;
 use Illuminate\Support\Facades\DB;
@@ -170,6 +171,8 @@ class PlanJobService
         return DB::transaction(function () use ($worker) {
             $job = PlanJob::query()
                 ->whereIn('user_id', DB::table('worker_user')->select('user_id')->where('worker_id', $worker->id))
+                // Tài khoản tạm dừng worker: không giao việc mới
+                ->whereNotIn('user_id', User::workersPausedIds())
                 ->where(fn ($q) => $q->where('status', WorkerJob::QUEUED)
                     ->orWhere(fn ($q) => $q->where('status', WorkerJob::PROCESSING)->where('lease_expires_at', '<', now())))
                 ->orderBy('id')

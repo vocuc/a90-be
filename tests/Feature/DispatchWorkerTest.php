@@ -58,7 +58,7 @@ class DispatchWorkerTest extends TestCase
         $p = $this->taggableProduct();
 
         // Shop có worker điều phối = có worker lập chủ đề / gắn tag / dựng nội dung
-        $this->actingAs($this->shop)->postJson("/api/v1/creator/channels/{$this->channel->id}/topic-jobs", ['count' => 3])->assertCreated();
+        $this->actingAs($this->shop)->postJson("/api/v1/creator/topic-jobs", ['count' => 3])->assertCreated();
         $this->actingAs($this->shop)->postJson('/api/v1/creator/products/tag-jobs', ['product_ids' => [$p->id]])->assertCreated();
         $this->actingAs($this->shop)->getJson('/api/v1/creator/workers')->assertOk()
             ->assertJsonPath('data.0.functions', ['content', 'topic', 'tag', 'plan']);

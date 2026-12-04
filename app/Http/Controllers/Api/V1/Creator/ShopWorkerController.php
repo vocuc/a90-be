@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1\Creator;
 
 use App\Http\Controllers\Controller;
+use App\Models\User;
 use App\Models\Worker;
 use App\Services\AuditLogger;
 use Illuminate\Http\JsonResponse;
@@ -33,6 +34,34 @@ class ShopWorkerController extends Controller
             ->get();
 
         return response()->json(['data' => $workers->map(fn (Worker $worker) => $this->present($worker))->values()]);
+    }
+
+    /**
+     * Công tắc tạm dừng worker của tài khoản (người dùng chốt 2026-12-04, chỉ chủ tài khoản tự bật / tắt):
+     * GET -> { data: { paused, paused_at } }. Đang tạm dừng: mọi worker không nhận việc MỚI của tài khoản (việc vẫn xếp
+     * hàng, việc đang làm vẫn trả kết quả); việc của tài khoản khác trên worker dùng chung vẫn chạy.
+     */
+    public function pause(Request $request): JsonResponse
+    {
+        return response()->json(['data' => $this->pauseState($request->user())]);
+    }
+
+    /** PUT { paused: bool } -> { data: { paused, paused_at } }. Bật lại -> worker nhận tiếp việc đang chờ. */
+    public function setPause(Request $request): JsonResponse
+    {
+        $data = $request->validate(['paused' => ['required', 'boolean']]);
+        $user = $request->user();
+        if ($user->workersPaused() !== (bool) $data['paused']) {
+            $user->forceFill(['workers_paused_at' => $data['paused'] ? now() : null])->save();
+            $this->audit->log('creator.workers.pause', $user, ['paused' => (bool) $data['paused']]);
+        }
+
+        return response()->json(['data' => $this->pauseState($user)]);
+    }
+
+    private function pauseState(User $user): array
+    {
+        return ['paused' => $user->workersPaused(), 'paused_at' => $user->workers_paused_at?->toIso8601String()];
     }
 
     /**

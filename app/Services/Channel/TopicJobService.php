@@ -6,6 +6,7 @@ use App\Exceptions\BusinessException;
 use App\Models\Channel;
 use App\Models\ChannelTopic;
 use App\Models\TopicJob;
+use App\Models\User;
 use App\Models\Worker;
 use App\Models\WorkerJob;
 use App\Support\PostSamples;
@@ -16,8 +17,8 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 /**
- * Xây dựng chủ đề tự động cho kênh (a90-fe note/xay-kenh-tiktok/worker-lap-chu-de.txt, người dùng chốt 2026-11-21):
- * chủ shop bấm nút ở tab Chủ đề (nhập số chủ đề + ghi chú) -> 1 việc topic trong worker_jobs; worker lập chủ đề của shop
+ * Xây dựng chủ đề tự động cho SHOP (chủ đề chung mọi kênh từ 2026-12-04; a90-fe note/xay-kenh-tiktok/worker-lap-chu-de.txt, người dùng chốt 2026-11-21):
+ * chủ shop bấm nút ở trang Chủ đề (nhập số chủ đề + ghi chú) -> 1 việc topic trong worker_jobs; worker lập chủ đề của shop
  * nhận việc qua /api/v1/worker-jobs, gọi skill Claude /lap-chu-de, trả danh sách chủ đề -> A51 lưu luôn (bật sẵn,
  * nguồn ai), bỏ qua chủ đề trùng tên.
  */
@@ -33,27 +34,27 @@ class TopicJobService
         return Worker::query()->assignedTo($userId, Worker::TYPE_TOPIC)->exists();
     }
 
-    /** Việc gần nhất của kênh (tab Chủ đề hiện trạng thái). */
-    public function latest(Channel $channel): ?TopicJob
+    /** Việc gần nhất của shop (trang Chủ đề hiện trạng thái). Chủ đề chung mọi kênh nên lượt tự động cũng theo shop. */
+    public function latest(User $shop): ?TopicJob
     {
-        return TopicJob::query()->where('channel_id', $channel->id)->latest('id')->first();
+        return TopicJob::query()->where('user_id', $shop->id)->latest('id')->first();
     }
 
-    public function create(Channel $channel, int $count, ?string $note): TopicJob
+    public function create(User $shop, int $count, ?string $note): TopicJob
     {
-        if (! self::hasWorker($channel->user_id)) {
+        if (! self::hasWorker($shop->id)) {
             throw new BusinessException('TOPIC_WORKER_REQUIRED', 'Shop chưa được gắn worker lập chủ đề, liên hệ admin A51 để gắn.', 409);
         }
 
-        return DB::transaction(function () use ($channel, $count, $note) {
-            Channel::query()->lockForUpdate()->find($channel->id);
-            if (TopicJob::query()->where('channel_id', $channel->id)->whereIn('status', [WorkerJob::QUEUED, WorkerJob::PROCESSING])->exists()) {
-                throw new BusinessException('TOPIC_JOB_RUNNING', 'Kênh đang có lượt xây dựng chủ đề chưa xong, chờ xong rồi bấm lại.', 409);
+        return DB::transaction(function () use ($shop, $count, $note) {
+            User::query()->lockForUpdate()->find($shop->id);
+            if (TopicJob::query()->where('user_id', $shop->id)->whereIn('status', [WorkerJob::QUEUED, WorkerJob::PROCESSING])->exists()) {
+                throw new BusinessException('TOPIC_JOB_RUNNING', 'Shop đang có lượt xây dựng chủ đề chưa xong, chờ xong rồi bấm lại.', 409);
             }
 
             return TopicJob::query()->create([
-                'user_id' => $channel->user_id,
-                'channel_id' => $channel->id,
+                'user_id' => $shop->id,
+                'channel_id' => null,
                 'status' => WorkerJob::QUEUED,
                 'payload' => ['count' => $count, 'note' => trim((string) $note) ?: null],
             ]);
@@ -71,6 +72,8 @@ class TopicJobService
         return DB::transaction(function () use ($worker) {
             $job = TopicJob::query()
                 ->whereIn('user_id', DB::table('worker_user')->select('user_id')->where('worker_id', $worker->id))
+                // Tài khoản tạm dừng worker: không giao việc mới
+                ->whereNotIn('user_id', User::workersPausedIds())
                 ->where(fn ($q) => $q->where('status', WorkerJob::QUEUED)
                     ->orWhere(fn ($q) => $q->where('status', WorkerJob::PROCESSING)->where('lease_expires_at', '<', now())))
                 ->orderBy('id')
@@ -94,32 +97,36 @@ class TopicJobService
     /** Dữ liệu gửi worker (skill /lap-chu-de đọc). */
     public function request(TopicJob $job): array
     {
-        $channel = $job->channel()->with('user.creatorProfile')->firstOrFail();
-        $lineup = $channel->approvedLineup();
-        $keys = $lineup ? $lineup->sampleKeys() : array_keys(PostSamples::enabled());
+        $shop = $job->user()->with('creatorProfile')->firstOrFail();
         $today = CarbonImmutable::today();
 
         return [
             'count' => (int) ($job->payload['count'] ?? TopicJob::COUNT_DEFAULT),
             'note' => $job->payload['note'] ?? null,
             'today' => $today->toDateString(),
-            'channel' => [
-                'id' => $channel->id,
-                'name' => $channel->name,
-                'shop' => $channel->user?->creatorProfile?->shop_name ?? $channel->user?->name,
-                'requirements' => $channel->aiSettings()['requirements'],
-            ],
-            'persona' => $channel->persona ?? (object) [],
-            // Loại bài kênh dùng (chủ đề dùng chung mọi loại bài)
-            'post_samples' => collect($keys)->filter(fn ($k) => PostSamples::isEnabled($k))
-                ->map(fn ($k) => ['key' => $k, 'name' => PostSamples::get($k)['name']])->values()->all(),
+            'shop' => $shop->creatorProfile?->shop_name ?? $shop->name,
+            // Chủ đề dùng CHUNG mọi kênh của shop (2026-12-04): gửi chân dung + yêu cầu + loại bài của từng kênh
+            'channels' => $shop->channels()->orderBy('id')->get()->map(function (Channel $channel) {
+                $lineup = $channel->approvedLineup();
+                $keys = $lineup ? $lineup->sampleKeys() : array_keys(PostSamples::enabled());
+
+                return [
+                    'id' => $channel->id,
+                    'name' => $channel->name,
+                    'requirements' => $channel->aiSettings()['requirements'],
+                    'persona' => $channel->persona ?? (object) [],
+                    // Loại bài kênh dùng (chủ đề dùng chung mọi loại bài)
+                    'post_samples' => collect($keys)->filter(fn ($k) => PostSamples::isEnabled($k))
+                        ->map(fn ($k) => ['key' => $k, 'name' => PostSamples::get($k)['name']])->values()->all(),
+                ];
+            })->all(),
             'holidays' => VietnamHolidays::between($today, $today->addDays(self::HOLIDAY_DAYS)),
             // Chủ đề đã có (kể cả đang tắt): không tạo trùng / gần trùng
             'existing_topics' => array_map(fn ($t) => ['name' => $t['name'], 'note' => $t['note'], 'status' => $t['status']],
-                $this->topics->listFor($channel)),
+                $this->topics->listFor($shop)),
             // Tham khảo khi viết ghi chú chủ đề (chủ đề không còn bộ lọc tag): giá trị tag + số sản phẩm đã gắn theo từng giá trị
             'tag_options' => ProductTags::options(),
-            'product_tags' => $this->productTags->summary($channel->user),
+            'product_tags' => $this->productTags->summary($shop),
         ];
     }
 
@@ -132,7 +139,7 @@ class TopicJobService
     {
         return DB::transaction(function () use ($worker, $jobId, $topics) {
             $job = $this->lockAssigned($worker, $jobId);
-            $channel = $job->channel()->firstOrFail();
+            $shop = $job->user()->firstOrFail();
             $created = [];
             $skipped = [];
             $errors = [];
@@ -147,12 +154,12 @@ class TopicJobService
                 if ($note !== null && mb_strlen($note) > ChannelTopic::NOTE_MAX) {
                     $note = mb_substr($note, 0, ChannelTopic::NOTE_MAX);
                 }
-                if ($channel->topics()->where('name', $name)->exists()) {
+                if ($shop->topics()->where('name', $name)->exists()) {
                     $skipped[] = $name;
 
                     continue;
                 }
-                $channel->topics()->create(['name' => $name, 'note' => $note, 'source' => ProductTags::SOURCE_AI, 'status' => ChannelTopic::ACTIVE]);
+                $shop->topics()->create(['name' => $name, 'note' => $note, 'source' => ProductTags::SOURCE_AI, 'status' => ChannelTopic::ACTIVE]);
                 $created[] = $name;
             }
             $result = ['created' => $created, 'skipped' => $skipped, 'errors' => $errors];

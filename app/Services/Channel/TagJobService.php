@@ -68,6 +68,8 @@ class TagJobService
         return DB::transaction(function () use ($worker) {
             $job = TagJob::query()
                 ->whereIn('user_id', DB::table('worker_user')->select('user_id')->where('worker_id', $worker->id))
+                // Tài khoản tạm dừng worker: không giao việc mới
+                ->whereNotIn('user_id', User::workersPausedIds())
                 ->where(fn ($q) => $q->where('status', WorkerJob::QUEUED)
                     ->orWhere(fn ($q) => $q->where('status', WorkerJob::PROCESSING)->where('lease_expires_at', '<', now())))
                 ->orderBy('id')

@@ -7,10 +7,10 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 /**
- * Chủ đề CỤ THỂ của kênh ("Đi chúc Tết", "Đi làm cả ngày không đau chân"), dùng chung mọi loại bài: tên + ghi chú (không
+ * Chủ đề CỤ THỂ của SHOP, dùng chung mọi kênh (từ 2026-12-04; trước đó theo từng kênh) ("Đi chúc Tết", "Đi làm cả ngày không đau chân"), dùng chung mọi loại bài: tên + ghi chú (không
  * bắt buộc; từ 2026-11-22 thay bộ lọc tag). Lệnh lập kế hoạch đọc ghi chú rồi tự chọn tag lọc sản phẩm + viết hook; không
- * có ghi chú thì sáng tạo tự do theo tên. Worker lập chủ đề / chủ shop tạo, chủ shop sửa / tạm tắt được. Bài đăng ghi
- * topic_id để sau thống kê. a90-fe note/xay-kenh-tiktok/chu-de-va-tag-san-pham.txt mục 4.
+ * có ghi chú thì sáng tạo tự do theo tên. Worker lập chủ đề / chủ shop tạo ở trang Chủ đề, chủ shop sửa / tạm tắt được
+ * (chung mọi kênh). Kiểm tra lặp REPEAT_DAYS tính riêng từng kênh. Bài đăng ghi topic_id để sau thống kê. a90-fe note/xay-kenh-tiktok/chu-de-va-tag-san-pham.txt mục 4.
  */
 class ChannelTopic extends Model
 {
@@ -40,9 +40,9 @@ class ChannelTopic extends Model
         return trim(preg_replace(['/[\x{1F000}-\x{1FFFF}\x{2600}-\x{27BF}\x{FE0F}\x{200D}]/u', '/\s+/u'], ['', ' '], (string) $name));
     }
 
-    public function channel(): BelongsTo
+    public function user(): BelongsTo
     {
-        return $this->belongsTo(Channel::class);
+        return $this->belongsTo(User::class);
     }
 
     public function posts(): HasMany

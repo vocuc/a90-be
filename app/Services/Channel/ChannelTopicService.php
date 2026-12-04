@@ -5,6 +5,7 @@ namespace App\Services\Channel;
 use App\Models\Channel;
 use App\Models\ChannelTopic;
 use App\Models\ContentPlanItem;
+use App\Models\User;
 use App\Support\ProductTags;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
@@ -12,8 +13,8 @@ use Illuminate\Support\Str;
 
 /**
  * Chủ đề kênh (a90-fe note/xay-kenh-tiktok/chu-de-va-tag-san-pham.txt mục 4): mọi bài lệnh /lap-ke-hoach gửi phải có
- * chủ đề CÓ SẴN của kênh (topic_id; chủ đề do worker lập chủ đề hoặc chủ shop tạo, worker-lap-chu-de.txt). Cùng chủ đề +
- * cùng loại bài không lặp trong ChannelTopic::REPEAT_DAYS ngày.
+ * chủ đề CÓ SẴN của shop (chung mọi kênh từ 2026-12-04; topic_id; chủ đề do worker lập chủ đề hoặc chủ shop tạo, worker-lap-chu-de.txt). Cùng chủ đề +
+ * cùng loại bài không lặp trong ChannelTopic::REPEAT_DAYS ngày, tính riêng từng kênh.
  */
 class ChannelTopicService
 {
@@ -36,7 +37,7 @@ class ChannelTopicService
         if (! empty($raw['topic_id'])) {
             $model = $channel->topics()->find((int) $raw['topic_id']);
             if (! $model) {
-                $errors[] = "topic_id {$raw['topic_id']} không phải chủ đề của kênh.";
+                $errors[] = "topic_id {$raw['topic_id']} không phải chủ đề của shop.";
 
                 return null;
             }
@@ -51,7 +52,7 @@ class ChannelTopicService
             $topic = $channel->topics()->where('name', $name)->first();
             if (! $topic) {
                 // Chỉ dùng chủ đề CÓ SẴN của kênh (người dùng chốt 2026-11-21): chủ đề do worker lập chủ đề / chủ shop tạo
-                $errors[] = "Chủ đề \"{$name}\" chưa có trong kênh. Chỉ dùng chủ đề có sẵn (topic_id); hết chủ đề dùng được thì nhờ chủ shop bấm \"Xây dựng chủ đề\" ở tab Chủ đề (TOPIC_NOT_FOUND).";
+                $errors[] = "Chủ đề \"{$name}\" chưa có trong shop. Chỉ dùng chủ đề có sẵn (topic_id); hết chủ đề dùng được thì nhờ chủ shop bấm \"Xây dựng chủ đề\" ở trang Chủ đề (TOPIC_NOT_FOUND).";
 
                 return null;
             }
@@ -113,18 +114,20 @@ class ChannelTopicService
     }
 
     /**
-     * Chủ đề của kênh kèm số bài theo loại bài + lần dùng gần nhất (bài đăng còn lại + bài kế hoạch chưa duyệt).
+     * Chủ đề của shop (chung mọi kênh) kèm số bài theo loại bài + lần dùng gần nhất (bài đăng còn lại + bài kế hoạch chưa
+     * duyệt). Truyền Channel: chỉ đếm bài của kênh đó (lệnh lập kế hoạch); truyền User: đếm bài mọi kênh (trang Chủ đề).
      *
      * @return array<int, array{id: int, name: string, note: ?string, source: string, status: string, posts: array<string, int>, last_used: array<string, string>}>
      */
-    public function listFor(Channel $channel, bool $activeOnly = false): array
+    public function listFor(Channel|User $owner, bool $activeOnly = false): array
     {
-        $topics = $channel->topics()->when($activeOnly, fn ($q) => $q->where('status', ChannelTopic::ACTIVE))->orderBy('name')->get();
-        $posts = DB::table('social_posts')->where('channel_id', $channel->id)->whereNotNull('topic_id')
+        $topics = $owner->topics()->when($activeOnly, fn ($q) => $q->where('status', ChannelTopic::ACTIVE))->orderBy('name')->get();
+        $channelIds = $this->channelIds($owner);
+        $posts = DB::table('social_posts')->whereIn('channel_id', $channelIds)->whereNotNull('topic_id')
             ->groupBy('topic_id', 'sample_key')
             ->selectRaw('topic_id, sample_key, COUNT(*) AS total, MAX(scheduled_at) AS last_at')->get();
         $items = DB::table('content_plan_items')->join('content_plans', 'content_plans.id', '=', 'content_plan_items.plan_id')
-            ->where('content_plans.channel_id', $channel->id)->where('content_plan_items.status', ContentPlanItem::DRAFT)
+            ->whereIn('content_plans.channel_id', $channelIds)->where('content_plan_items.status', ContentPlanItem::DRAFT)
             ->whereNotNull('content_plan_items.topic_id')
             ->groupBy('content_plan_items.topic_id', 'content_plan_items.sample_key')
             ->selectRaw('content_plan_items.topic_id, content_plan_items.sample_key, COUNT(*) AS total, MAX(content_plan_items.scheduled_at) AS last_at')->get();
@@ -168,7 +171,7 @@ class ChannelTopicService
                 continue;
             }
             if ($channel->topics()->where('name', $name)->exists()) {
-                $skipped[] = ['name' => $name, 'reason' => 'Kênh đã có chủ đề tên này.'];
+                $skipped[] = ['name' => $name, 'reason' => 'Shop đã có chủ đề tên này.'];
 
                 continue;
             }
@@ -180,24 +183,27 @@ class ChannelTopicService
         return ['created' => $created, 'skipped' => $skipped];
     }
 
-    /** Số hook gần nhất mỗi chủ đề trả cho tab Chủ đề. */
+    /** Số hook gần nhất mỗi chủ đề trả cho trang Chủ đề. */
     public const HOOKS_PER_TOPIC = 50;
 
     /**
-     * Hook đã viết theo từng chủ đề (tab Chủ đề, người dùng yêu cầu 2026-11-21), mới trước: bài đăng của kênh + bài kế hoạch
-     * chờ duyệt. KHÔNG gửi trong context /lap-ke-hoach (tối ưu token; lệnh đã có recent_posts).
+     * Hook đã viết theo từng chủ đề (trang Chủ đề, người dùng yêu cầu 2026-11-21), mới trước: bài đăng + bài kế hoạch chờ
+     * duyệt của kênh (Channel) hoặc mọi kênh của shop (User), kèm tên kênh. KHÔNG gửi trong context /lap-ke-hoach (tối ưu
+     * token; lệnh đã có recent_posts).
      *
-     * @return array<int, array<int, array{hook: string, sample_key: ?string, at: ?string, kind: string, status: ?string}>>  topic_id => hooks
+     * @return array<int, array<int, array{hook: string, sample_key: ?string, at: ?string, kind: string, status: ?string, channel: ?string}>>  topic_id => hooks
      */
-    public function hooksFor(Channel $channel): array
+    public function hooksFor(Channel|User $owner): array
     {
-        $posts = DB::table('social_posts')->where('channel_id', $channel->id)->whereNotNull('topic_id')->whereNotNull('hook')
-            ->get(['topic_id', 'hook', 'sample_key', 'scheduled_at as at', 'status'])
+        $channelIds = $this->channelIds($owner);
+        $names = Channel::query()->whereIn('id', $channelIds)->pluck('name', 'id');
+        $posts = DB::table('social_posts')->whereIn('channel_id', $channelIds)->whereNotNull('topic_id')->whereNotNull('hook')
+            ->get(['topic_id', 'hook', 'sample_key', 'scheduled_at as at', 'status', 'channel_id'])
             ->map(fn ($r) => [...(array) $r, 'kind' => 'post']);
         $items = DB::table('content_plan_items')->join('content_plans', 'content_plans.id', '=', 'content_plan_items.plan_id')
-            ->where('content_plans.channel_id', $channel->id)->where('content_plan_items.status', ContentPlanItem::DRAFT)
+            ->whereIn('content_plans.channel_id', $channelIds)->where('content_plan_items.status', ContentPlanItem::DRAFT)
             ->whereNotNull('content_plan_items.topic_id')
-            ->get(['content_plan_items.topic_id', 'content_plan_items.hook', 'content_plan_items.sample_key', 'content_plan_items.scheduled_at as at'])
+            ->get(['content_plan_items.topic_id', 'content_plan_items.hook', 'content_plan_items.sample_key', 'content_plan_items.scheduled_at as at', 'content_plans.channel_id'])
             ->map(fn ($r) => [...(array) $r, 'kind' => 'draft', 'status' => null]);
 
         return $posts->concat($items)->groupBy('topic_id')
@@ -205,8 +211,14 @@ class ChannelTopicService
                 ->map(fn ($r) => ['hook' => $r['hook'], 'sample_key' => $r['sample_key'],
                     // Cột DB lưu theo múi giờ app: trả ISO có múi giờ như các API khác
                     'at' => $r['at'] ? \Carbon\CarbonImmutable::parse($r['at'], config('app.timezone'))->toIso8601String() : null,
-                    'kind' => $r['kind'], 'status' => $r['status']])
+                    'kind' => $r['kind'], 'status' => $r['status'], 'channel' => $names[$r['channel_id']] ?? null])
                 ->values()->all())
             ->all();
+    }
+
+    /** @return int[] kênh tính số bài / hook: 1 kênh hoặc mọi kênh của shop. */
+    private function channelIds(Channel|User $owner): array
+    {
+        return $owner instanceof Channel ? [$owner->id] : $owner->channels()->pluck('id')->all();
     }
 }

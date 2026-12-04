@@ -6,6 +6,7 @@ use App\Http\Controllers\Api\V1\ChannelPlanApiController;
 use App\Http\Controllers\Api\V1\Creator\ChannelContentController;
 use App\Http\Controllers\Api\V1\Creator\ChannelController;
 use App\Http\Controllers\Api\V1\Creator\CreativeAssetController;
+use App\Http\Controllers\Api\V1\Creator\TopicController;
 use App\Http\Controllers\Api\V1\Creator\CreativeController;
 use App\Http\Controllers\Api\V1\Creator\CreativeGroupController;
 use App\Http\Controllers\Api\V1\Creator\CreativeImageController;
@@ -150,14 +151,13 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
             Route::post('channels/{channel}/plans/{plan}/items/{item}/redo', [ChannelContentController::class, 'redoItem'])->whereNumber(['channel', 'plan', 'item']);
             Route::delete('channels/{channel}/plans/{plan}/items/{item}/redo', [ChannelContentController::class, 'redoItem'])->whereNumber(['channel', 'plan', 'item']);
             Route::get('channels/{channel}/calendar', [ChannelContentController::class, 'calendar'])->whereNumber('channel');
-            // Chủ đề kênh (AI tự tạo khi lập kế hoạch; chủ shop sửa tên / tags, tạm tắt)
-            Route::get('channels/{channel}/topics', [ChannelContentController::class, 'topics'])->whereNumber('channel');
-            Route::post('channels/{channel}/topics', [ChannelContentController::class, 'storeTopic'])->whereNumber('channel');
-            // Xây dựng chủ đề tự động: tạo việc cho worker lập chủ đề (a90-fe note/xay-kenh-tiktok/worker-lap-chu-de.txt)
-            Route::post('channels/{channel}/topic-jobs', [ChannelContentController::class, 'startTopicJob'])->whereNumber('channel');
-            Route::put('channels/{channel}/topics/{topic}', [ChannelContentController::class, 'updateTopic'])->whereNumber(['channel', 'topic']);
-            // Xoá chủ đề (kể cả đã có bài): bài đăng / bài kế hoạch của chủ đề thành "không xác định" (topic_id null)
-            Route::delete('channels/{channel}/topics/{topic}', [ChannelContentController::class, 'destroyTopic'])->whereNumber(['channel', 'topic']);
+            // Chủ đề của shop, dùng CHUNG mọi kênh (2026-12-04; trang Chủ đề). Xây dựng tự động = việc cho worker lập chủ đề
+            // (a90-fe note/xay-kenh-tiktok/worker-lap-chu-de.txt). Xoá chủ đề đã có bài: bài giữ nguyên, topic_id null
+            Route::get('topics', [TopicController::class, 'index']);
+            Route::post('topics', [TopicController::class, 'store']);
+            Route::post('topic-jobs', [TopicController::class, 'startJob']);
+            Route::put('topics/{topic}', [TopicController::class, 'update'])->whereNumber('topic');
+            Route::delete('topics/{topic}', [TopicController::class, 'destroy'])->whereNumber('topic');
             Route::get('channel-posts/{post}', [ChannelContentController::class, 'channelPost'])->whereNumber('post');
             Route::put('channel-posts/{post}/overlays', [ChannelContentController::class, 'updateOverlays'])->whereNumber('post');
             Route::post('channel-posts/{post}/redo', [ChannelContentController::class, 'redo'])->whereNumber('post');
@@ -173,6 +173,9 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
 
             // Worker admin gắn cho shop: xem, đổi tên, tạo lại token (note/quan-ly-worker.txt ở repo frontend)
             Route::get('workers', [ShopWorkerController::class, 'index']);
+            // Công tắc tạm dừng mọi worker của tài khoản (2026-12-04): tắt -> worker không nhận việc mới của tài khoản
+            Route::get('workers/pause', [ShopWorkerController::class, 'pause']);
+            Route::put('workers/pause', [ShopWorkerController::class, 'setPause']);
             Route::patch('workers/{worker}/name', [ShopWorkerController::class, 'rename'])->whereNumber('worker');
             Route::post('workers/{worker}/token', [ShopWorkerController::class, 'regenerateToken'])->whereNumber('worker');
 

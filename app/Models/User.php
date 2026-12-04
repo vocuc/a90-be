@@ -7,6 +7,7 @@ use App\Enums\UserRole;
 use App\Enums\UserStatus;
 use Database\Factories\UserFactory;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
@@ -39,10 +40,26 @@ class User extends Authenticatable
     {
         return [
             'email_verified_at' => 'datetime',
+            'workers_paused_at' => 'datetime',
             'password' => 'hashed',
             'role' => UserRole::class,
             'status' => UserStatus::class,
         ];
+    }
+
+    /** Chủ tài khoản đang tạm dừng worker (công tắc ở trang Quản lý worker, 2026-12-04). */
+    public function workersPaused(): bool
+    {
+        return $this->workers_paused_at !== null;
+    }
+
+    /**
+     * Truy vấn con: id tài khoản đang tạm dừng worker. Mọi chỗ worker nhận việc mới lọc whereNotIn(user_id, đây): việc vẫn
+     * xếp hàng, bật lại thì chạy tiếp; việc đang làm vẫn trả kết quả được.
+     */
+    public static function workersPausedIds(): Builder
+    {
+        return static::query()->select('id')->whereNotNull('workers_paused_at');
     }
 
     public function isAdmin(): bool
@@ -74,6 +91,12 @@ class User extends Authenticatable
     public function channels(): HasMany
     {
         return $this->hasMany(Channel::class);
+    }
+
+    /** Chủ đề nội dung của shop, dùng chung mọi kênh (2026-12-04; a90-fe note/xay-kenh-tiktok/chu-de-va-tag-san-pham.txt mục 4). */
+    public function topics(): HasMany
+    {
+        return $this->hasMany(ChannelTopic::class);
     }
 
     /** CŨ - kho hashtag theo shop, chỉ còn để chép sang kênh đầu tiên (nay kho hashtag nằm ở từng kênh). */

@@ -12,21 +12,15 @@ use App\Models\ContentPlanItem;
 use App\Models\GenerationOutput;
 use App\Models\PlanJob;
 use App\Models\SocialPost;
-use App\Models\TopicJob;
 use App\Services\Channel\ChannelPlanService;
-use App\Services\Channel\ChannelTopicService;
 use App\Services\Channel\ChannelRescheduleService;
 use App\Services\Channel\PlanJobService;
-use App\Services\Channel\TopicJobService;
 use App\Services\MediaStorage;
 use App\Support\PostSamples;
-use App\Support\ProductTags;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Http\Response;
 use Illuminate\Validation\Rule;
-use Illuminate\Validation\ValidationException;
 
 /**
  * Phần chủ shop xem / duyệt nội dung kênh trên A51 (a90-fe note/xay-kenh-tiktok/dac-ta-giai-doan-1.txt mục 6.1):
@@ -38,8 +32,6 @@ class ChannelContentController extends Controller
     public function __construct(
         private ChannelPlanService $plans,
         private MediaStorage $media,
-        private ChannelTopicService $topics,
-        private TopicJobService $topicJobs,
         private PlanJobService $planJobs,
         private ChannelRescheduleService $reschedule,
     ) {}
@@ -329,126 +321,6 @@ class ChannelContentController extends Controller
         $model = $this->plans->requestRedo($model, $request->isMethod('post'), $data['mode'] ?? ChannelPlanService::REDO_FULL);
 
         return response()->json(['data' => $this->calendarPost($model->load('images.output'))]);
-    }
-
-    // ---- Chủ đề kênh (a90-fe note/xay-kenh-tiktok/chu-de-va-tag-san-pham.txt mục 4) ----
-
-    /**
-     * Chủ đề kênh kèm số bài theo loại bài + lần dùng gần nhất.
-     * -> { topics, tag_options, topic_worker (shop có worker lập chủ đề), job (lượt xây dựng tự động gần nhất | null),
-     *      count: { min, max, default } }
-     */
-    public function topics(Request $request, int $channel): JsonResponse
-    {
-        $channel = $this->channel($request, $channel);
-
-        // Mỗi chủ đề kèm hooks: hook đã viết theo chủ đề (bài đăng + bài kế hoạch chờ duyệt), mới trước
-        $hooks = $this->topics->hooksFor($channel);
-
-        return response()->json(['data' => [
-            'topics' => array_map(fn ($t) => [...$t, 'hooks' => $hooks[$t['id']] ?? []], $this->topics->listFor($channel)),
-            'topic_worker' => TopicJobService::hasWorker($channel->user_id),
-            'job' => $this->topicJob($this->topicJobs->latest($channel)),
-            'count' => ['min' => TopicJob::COUNT_MIN, 'max' => TopicJob::COUNT_MAX, 'default' => TopicJob::COUNT_DEFAULT],
-        ]]);
-    }
-
-    /** Xây dựng chủ đề THỦ CÔNG: { name, note? } -> 201 { data: Topic } (nguồn owner, bật sẵn). */
-    public function storeTopic(Request $request, int $channel): JsonResponse
-    {
-        $channel = $this->channel($request, $channel);
-        $data = $request->validate([
-            'name' => ['required', 'string', 'max:'.ChannelTopic::NAME_MAX],
-            'note' => ['nullable', 'string', 'max:'.ChannelTopic::NOTE_MAX],
-        ], ['note.max' => 'Ghi chú tối đa '.ChannelTopic::NOTE_MAX.' ký tự.']);
-        $name = ChannelTopic::cleanName($data['name']);
-        if ($name === '') {
-            throw ValidationException::withMessages(['name' => 'Tên chủ đề không được trống.']);
-        }
-        if ($channel->topics()->where('name', $name)->exists()) {
-            throw ValidationException::withMessages(['name' => 'Kênh đã có chủ đề tên này.']);
-        }
-        $note = ChannelTopic::cleanNote($data['note'] ?? null);
-        $topic = $channel->topics()->create(['name' => $name, 'note' => $note, 'source' => ProductTags::SOURCE_OWNER, 'status' => ChannelTopic::ACTIVE]);
-
-        return response()->json(['data' => collect($this->topics->listFor($channel))->firstWhere('id', $topic->id)], 201);
-    }
-
-    /**
-     * Xây dựng chủ đề TỰ ĐỘNG: { count (1-30), note? } -> 201 { data: job } (việc cho worker lập chủ đề).
-     * 409 TOPIC_WORKER_REQUIRED (shop chưa gắn worker lập chủ đề) | TOPIC_JOB_RUNNING (đang có lượt chưa xong).
-     */
-    public function startTopicJob(Request $request, int $channel): JsonResponse
-    {
-        $channel = $this->channel($request, $channel);
-        $data = $request->validate([
-            'count' => ['required', 'integer', 'min:'.TopicJob::COUNT_MIN, 'max:'.TopicJob::COUNT_MAX],
-            'note' => ['nullable', 'string', 'max:'.TopicJob::NOTE_MAX],
-        ]);
-
-        return response()->json(['data' => $this->topicJob($this->topicJobs->create($channel, (int) $data['count'], $data['note'] ?? null))], 201);
-    }
-
-    private function topicJob(?TopicJob $job): ?array
-    {
-        return $job ? [
-            'id' => $job->id,
-            // queued | processing | completed | failed
-            'status' => $job->status,
-            'count' => $job->payload['count'] ?? null,
-            'note' => $job->payload['note'] ?? null,
-            // { created, skipped, errors } khi xong
-            'result' => $job->result,
-            'error_message' => $job->error_message,
-            'created_at' => $job->created_at,
-            'finished_at' => $job->finished_at,
-        ] : null;
-    }
-
-    /**
-     * Xoá chủ đề, kể cả chủ đề đã có bài (người dùng chốt 2026-11-23): bài đăng / bài kế hoạch của chủ đề giữ nguyên, chủ đề
-     * thành "không xác định" (topic_id null, FK nullOnDelete). Không chặn worker lập chủ đề tạo lại chủ đề cùng tên. -> 204
-     */
-    public function destroyTopic(Request $request, int $channel, int $topic): Response
-    {
-        $this->channel($request, $channel)->topics()->findOrFail($topic)->delete();
-
-        return response()->noContent();
-    }
-
-    /** { name?, note?, status?: active|paused } Chủ shop sửa tên / ghi chú -> nguồn owner. */
-    public function updateTopic(Request $request, int $channel, int $topic): JsonResponse
-    {
-        $channel = $this->channel($request, $channel);
-        $model = $channel->topics()->findOrFail($topic);
-        $data = $request->validate([
-            'name' => ['sometimes', 'required', 'string', 'max:'.ChannelTopic::NAME_MAX],
-            'note' => ['sometimes', 'nullable', 'string', 'max:'.ChannelTopic::NOTE_MAX],
-            'status' => ['sometimes', 'required', 'in:'.ChannelTopic::ACTIVE.','.ChannelTopic::PAUSED],
-        ], ['note.max' => 'Ghi chú tối đa '.ChannelTopic::NOTE_MAX.' ký tự.']);
-        $changes = [];
-        if (array_key_exists('name', $data)) {
-            $name = ChannelTopic::cleanName($data['name']);
-            if ($name === '') {
-                throw ValidationException::withMessages(['name' => 'Tên chủ đề không được trống.']);
-            }
-            if ($channel->topics()->where('name', $name)->whereKeyNot($model->id)->exists()) {
-                throw ValidationException::withMessages(['name' => 'Kênh đã có chủ đề tên này.']);
-            }
-            $changes['name'] = $name;
-        }
-        if (array_key_exists('note', $data)) {
-            $changes['note'] = ChannelTopic::cleanNote($data['note']);
-        }
-        if ($changes) {
-            $changes['source'] = ProductTags::SOURCE_OWNER;
-        }
-        if (isset($data['status'])) {
-            $changes['status'] = $data['status'];
-        }
-        $model->update($changes);
-
-        return response()->json(['data' => collect($this->topics->listFor($channel))->firstWhere('id', $model->id)]);
     }
 
     // ---- Helpers ----

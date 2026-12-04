@@ -84,6 +84,12 @@ class WorkerJob extends Model
         return $this->belongsTo(SocialPost::class, 'social_post_id');
     }
 
+    /** Shop của việc (việc topic theo shop, không theo kênh từ 2026-12-04). */
+    public function user(): BelongsTo
+    {
+        return $this->belongsTo(User::class);
+    }
+
     public function channel(): BelongsTo
     {
         return $this->belongsTo(Channel::class);
