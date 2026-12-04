@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\AiCreative;
 use App\Models\Generation;
+use App\Models\GenerationOutput;
 use App\Models\ImageBatch;
 use App\Models\SocialPost;
 use App\Models\User;
@@ -181,6 +182,10 @@ class ImageBatchTest extends TestCase
 
         $this->assertNotSame($image->output_id, $new['output_id']);
         $this->assertSame($image->generation_id, Generation::query()->find($new['generation_id'])->parent_generation_id);
+        // Ảnh cũ bị tắt trong lịch sử tạo ảnh (2026-12-04), ảnh khác của lô và ảnh mới thì không
+        $this->assertNotNull(GenerationOutput::query()->find($image->output_id)->disabled_at);
+        $this->assertNull(GenerationOutput::query()->find($batch->images()->get()[0]->output_id)->disabled_at);
+        $this->assertNull(GenerationOutput::query()->find($new['output_id'])->disabled_at);
 
         // Đang tạo lại: chưa tạo lại / xoá lô được
         $this->actingAs($user)->postJson("/api/v1/image-batches/{$batch->id}/images/{$image->id}/regenerate", ['idempotency_key' => 'regen-2'])

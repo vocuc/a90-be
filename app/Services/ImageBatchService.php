@@ -94,7 +94,8 @@ class ImageBatchService
 
     /**
      * "Tạo lại" (inputs null: dùng lại nguyên liệu cũ) hoặc "Sửa nguyên liệu":
-     * ảnh mới thay đúng vị trí ảnh cũ (ảnh cũ vẫn còn trong lịch sử tạo ảnh, bài đăng đã tạo không đổi).
+     * ảnh mới thay đúng vị trí ảnh cũ. Ảnh cũ đã tạo xong bị TẮT trong lịch sử tạo ảnh (người dùng chốt 2026-12-04: ảnh
+     * phải tạo lại là ảnh hỏng, không để chọn lại / gửi worker), như người dùng tự bấm tắt; bật lại được ở tab "Đã tắt".
      *
      * @param  array<string, string>  $keptPaths  ảnh đầu vào giữ lại theo tên trường (chỉ khi sửa nguyên liệu)
      */
@@ -116,13 +117,29 @@ class ImageBatchService
                 $generation = $this->generations->create($user, $creative, $input, 1, $idempotencyKey, $keptPaths, $original);
             }
 
+            $oldOutputId = $image->output_id;
             $image->update(['generation_id' => $generation->id, 'output_id' => $generation->outputs->first()->id]);
             $this->audit->log('image_batch.regenerate', $batch, ['image_id' => $image->id, 'generation_id' => $generation->id], $user->id);
+            $this->disableReplacedOutput($user, $oldOutputId, $image->output_id);
             // Bài kế hoạch lấy ảnh từ lô (unboxing): bài về chờ, ảnh mới xong thì bài lại sẵn sàng đăng
             app(SocialPostService::class)->followBatch($batch->id);
 
             return $image;
         });
+    }
+
+    /** Tắt ảnh cũ vừa bị "Tạo lại" thay (chỉ ảnh đã tạo xong; ảnh lỗi đã tự rời tab "Bị lỗi" khi tạo lại). */
+    private function disableReplacedOutput(User $user, ?int $oldOutputId, ?int $newOutputId): void
+    {
+        if (! $oldOutputId || $oldOutputId === $newOutputId) {
+            return;
+        }
+        $old = GenerationOutput::query()->lockForUpdate()->find($oldOutputId);
+        if (! $old || $old->status !== OutputStatus::Completed || $old->disabled_at) {
+            return;
+        }
+        $old->update(['disabled_at' => now()]);
+        $this->audit->log('generation_output.disable', $old->generation, ['output_id' => $old->id, 'reason' => 'image_batch.regenerate'], $user->id);
     }
 
     /**
