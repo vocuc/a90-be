@@ -122,7 +122,7 @@ class ContentJobService
         $post = $job->post()->with(['images.output.generation.product'])->firstOrFail();
         $sample = PostSamples::get((string) $post->sample_key);
         // Bài "Outfit - theo sản phẩm" (2026-11-24): mỗi slide = ảnh outfit (2/3 trái) + 3 ảnh lịch sử tạo ảnh mới nhất của
-        // sản phẩm (cột phải) + mã "MS<id outfit OOTD>" (ảnh cũ chưa có id outfit: "MS<k>")
+        // sản phẩm (cột phải) + mã "MS<số thứ tự>" (bỏ id outfit 2026-12-05)
         $byProduct = \App\Models\ImageBatch::isProductMode($post->imageBatch()->value('outfit_mode'));
         $library = app(\App\Services\ShopImageLibrary::class);
 
@@ -159,8 +159,8 @@ class ContentJobService
                             ? $library->productImages($post->user_id, $generation->product_id, $post->channel_id)->orderByDesc('id')->limit(self::PRODUCT_HISTORY)
                                 ->get()->map(fn ($o) => $this->media->url($o->image_path))->values()->all()
                             : [],
-                        // Mã = MS + id outfit OOTD worker đã vẽ (2026-12-02); ảnh cũ chưa có id outfit -> MS<thứ tự>
-                        'code' => 'MS'.($generation?->outfit_id ?: $k + 1),
+                        // Mã = MS + số thứ tự ảnh trong bài (2026-12-05, bỏ id outfit OOTD)
+                        'code' => 'MS'.($k + 1),
                     ] : []),
                 ];
             })->all(),

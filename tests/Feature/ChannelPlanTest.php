@@ -868,7 +868,7 @@ class ChannelPlanTest extends TestCase
         $req = $content['request'];
         $this->assertTrue($req['cover_collage']);
         // Mã = MS + id outfit OOTD; ảnh chưa có id outfit -> MS<thứ tự>
-        $this->assertSame(['MS9000', 'MS9001', 'MS9002', 'MS4'], array_column($req['images'], 'code'));
+        $this->assertSame(['MS1', 'MS2', 'MS3', 'MS4'], array_column($req['images'], 'code'));
         $this->assertSame([3, 1, 1, 1], array_map(fn ($i) => count($i['product_images']), $req['images']));
         $this->assertSame($ids, array_column(array_column($req['images'], 'product'), 'id'));
         $firstHistory = GenerationOutput::query()->where('generation_id', $firstGen)->pluck('id')->all();
@@ -956,7 +956,7 @@ class ChannelPlanTest extends TestCase
         $this->assertSame('shoe_by_style', $req['sample_key']);
         $this->assertTrue($req['cover_collage']);
         $this->assertTrue($req['product_slides']);
-        $this->assertSame(['MS8000', 'MS8001', 'MS8002', 'MS8003'], array_column($req['images'], 'code'));
+        $this->assertSame(['MS1', 'MS2', 'MS3', 'MS4'], array_column($req['images'], 'code'));
         $this->assertSame(['Outfit số 0', 'Outfit số 1', 'Outfit số 2', 'Outfit số 3'], array_column($req['images'], 'outfit_title'));
         $this->assertSame(['Nhãn 0', 'Nhãn 1', 'Nhãn 2', 'Nhãn 3'], array_column(array_column($req['images'], 'product'), 'label'));
         $this->assertSame([1, 1, 1, 1], array_map(fn ($i) => count($i['product_images']), $req['images']));
