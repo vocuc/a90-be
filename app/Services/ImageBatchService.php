@@ -269,10 +269,11 @@ class ImageBatchService
      * @param  int[]|null  $batchIds
      * @return array{deleted: int, skipped: int}
      */
-    public function deleteMany(User $user, ?array $batchIds): array
+    public function deleteMany(User $user, ?array $batchIds, ?string $channel = null): array
     {
         $batches = ImageBatch::query()
             ->where('user_id', $user->id)
+            ->forChannel($channel)
             ->when($batchIds !== null, fn ($q) => $q->whereIn('id', $batchIds))
             ->get(['id']);
 

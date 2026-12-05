@@ -96,6 +96,14 @@ class ImageBatch extends Model
             ]);
     }
 
+    /** Lọc theo kênh: id kênh = lô tạo cho kênh đó; 'none' = lô không theo kênh; null = không lọc. */
+    public function scopeForChannel(Builder $query, ?string $channel): Builder
+    {
+        return $query
+            ->when($channel === 'none', fn ($q) => $q->whereNull('channel_id'))
+            ->when($channel !== null && $channel !== 'none', fn ($q) => $q->where('channel_id', (int) $channel));
+    }
+
     /** Kênh ảnh / lô được tạo cho (2026-11-26); null = không rõ kênh. */
     public function channel(): BelongsTo
     {

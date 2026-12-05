@@ -39,10 +39,15 @@ class ImageBatchController extends Controller
 
     public function index(Request $request): AnonymousResourceCollection
     {
-        $data = $request->validate(['per_page' => ['nullable', 'integer', 'min:1', 'max:50']]);
+        $data = $request->validate([
+            'per_page' => ['nullable', 'integer', 'min:1', 'max:50'],
+            // Lọc theo kênh lô tạo cho: id kênh | none (lô không theo kênh); không gửi = tất cả
+            'channel' => ['nullable', 'string', 'regex:/^(\d+|none)$/'],
+        ]);
 
         $batches = ImageBatch::query()
             ->where('user_id', $request->user()->id)
+            ->forChannel($data['channel'] ?? null)
             ->withSummary()
             ->latest('id')
             ->paginate($data['per_page'] ?? 20);
@@ -341,12 +346,14 @@ class ImageBatchController extends Controller
             'all' => ['nullable', 'boolean'],
             'batch_ids' => ['required_unless:all,true', 'array', 'max:500'],
             'batch_ids.*' => ['integer', 'distinct'],
+            // Với all: chỉ xoá lô của kênh đang lọc (id | none), như GET /image-batches?channel=
+            'channel' => ['nullable', 'string', 'regex:/^(\d+|none)$/'],
         ], [
             'batch_ids.required_unless' => 'Chọn ít nhất một lô.',
         ]);
         $ids = ($data['all'] ?? false) ? null : array_map('intval', $data['batch_ids']);
 
-        return response()->json(['data' => $this->batches->deleteMany($request->user(), $ids)]);
+        return response()->json(['data' => $this->batches->deleteMany($request->user(), $ids, $data['channel'] ?? null)]);
     }
 
     /** Logo = ảnh đại diện shop (note/logo-tao-anh.txt). */

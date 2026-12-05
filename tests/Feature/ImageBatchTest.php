@@ -474,4 +474,27 @@ class ImageBatchTest extends TestCase
 
         $this->actingAs($user)->postJson('/api/v1/image-batches/bulk-delete', [])->assertStatus(422)->assertJsonValidationErrors('batch_ids');
     }
+
+    public function test_list_and_delete_all_filter_by_channel(): void
+    {
+        $user = $this->buyer();
+        $channel = $this->channelFor($user);
+        $other = $this->channelFor($user);
+        [$a, $b, $none] = [$this->completedBatch($user), $this->completedBatch($user), $this->completedBatch($user)];
+        $a->update(['channel_id' => $channel->id]);
+        $b->update(['channel_id' => $other->id]);
+
+        $ids = fn (string $query) => $this->actingAs($user)->getJson('/api/v1/image-batches'.$query)->assertOk()->json('data.*.id');
+        $this->assertSame([$a->id], $ids("?channel={$channel->id}"));
+        $this->assertSame([$none->id], $ids('?channel=none'));
+        $this->assertCount(3, $ids(''));
+        $this->actingAs($user)->getJson('/api/v1/image-batches?channel=abc')->assertStatus(422);
+
+        // Xoá tất cả khi đang lọc: chỉ lô của kênh đó
+        $this->actingAs($user)->postJson('/api/v1/image-batches/bulk-delete', ['all' => true, 'channel' => (string) $channel->id])
+            ->assertOk()->assertJsonPath('data.deleted', 1);
+        $this->assertModelMissing($a);
+        $this->assertModelExists($b);
+        $this->assertModelExists($none);
+    }
 }
