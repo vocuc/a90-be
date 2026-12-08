@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Enums\OutputStatus;
+use App\Models\Channel;
 use App\Models\Generation;
 use App\Models\GenerationOutput;
 use App\Models\ImageBatch;
@@ -64,12 +65,46 @@ class VideoPostTest extends TestCase
             'product_id' => $product->id,
         ], ['Accept' => 'application/json'])->assertCreated();
         $this->runWorker(array_fill(0, $images, null));
+        // Ảnh tạo cho kênh mặc định của shop (a90-fe note/bai-dang-theo-kenh.txt)
+        Generation::query()->where('product_id', $product->id)->update(['channel_id' => $this->shopChannel($shop)->id]);
 
         return $product;
     }
 
-    /** Worker đăng bài gắn cho shop: [worker, token]. */
+    /** @var array<int, array{0: Worker, 1: string}> worker của kênh mặc định chưa được worker() trả ra */
+    private array $shopWorkers = [];
+
+    /** Kênh mặc định của shop (kênh có worker đầu tiên; chưa có thì tạo kèm worker đăng bài). */
+    private function shopChannel(User $shop): Channel
+    {
+        $channel = Channel::query()->where('user_id', $shop->id)->whereNotNull('worker_id')->orderBy('id')->first();
+        if ($channel) {
+            return $channel;
+        }
+        $this->shopWorkers[$shop->id] = $pair = $this->newWorker($shop, true);
+
+        return Channel::query()->where('worker_id', $pair[0]->id)->firstOrFail();
+    }
+
+    private function channelIdOf(Worker $worker): int
+    {
+        return (int) Channel::query()->where('worker_id', $worker->id)->value('id');
+    }
+
+    /** Worker đăng bài gắn cho shop: [worker, token]. Kênh mặc định đã tạo trước thì trả worker của kênh đó. */
     private function worker(User $shop, bool $assigned = true): array
+    {
+        if ($assigned && isset($this->shopWorkers[$shop->id])) {
+            $pair = $this->shopWorkers[$shop->id];
+            unset($this->shopWorkers[$shop->id]);
+
+            return $pair;
+        }
+
+        return $this->newWorker($shop, $assigned);
+    }
+
+    private function newWorker(User $shop, bool $assigned): array
     {
         [$worker, $token] = Worker::register('may-'.Str::random(5), Worker::TYPE_PUBLISH);
         if ($assigned) {
@@ -84,7 +119,7 @@ class VideoPostTest extends TestCase
     private function auto(User $shop, Worker $worker, array $extra = []): TestResponse
     {
         return $this->actingAs($shop)->postJson('/api/v1/social/video-posts/auto', [
-            'worker_id' => $worker->id,
+            'channel_id' => $this->channelIdOf($worker),
             'count' => 3,
             'first_at' => now()->addHour()->toIso8601String(),
             'gap_min' => 40,
@@ -121,6 +156,42 @@ class VideoPostTest extends TestCase
 
     // ---- Tests ----
 
+    public function test_video_only_uses_images_of_chosen_channel(): void
+    {
+        // a90-fe note/bai-dang-theo-kenh.txt: ảnh của kênh khác / chưa gắn kênh không dùng cho video
+        $shop = $this->creator();
+        $template = $this->template($shop, 2);
+        $product = $this->productWithImages($shop, 2);
+        [$worker] = $this->worker($shop);
+        [$other] = $this->newWorker($shop, true);
+        $otherId = $this->channelIdOf($other);
+
+        // Ô chọn ảnh: kênh khác không thấy ảnh; thiếu channel_id -> 422
+        $this->actingAs($shop)->getJson("/api/v1/social/video-posts/images?channel_id={$otherId}")->assertOk()->assertJsonCount(0, 'data');
+        $this->getJson("/api/v1/social/video-posts/images?product_id={$product->id}")->assertStatus(422)->assertJsonValidationErrors('channel_id');
+
+        // Tự động ở kênh khác: không sản phẩm nào đủ ảnh của kênh
+        $this->auto($shop, $other, ['count' => 1])->assertStatus(422)->assertJsonPath('code', 'VIDEO_NOT_ENOUGH_IMAGES');
+
+        // Tạo tay ở kênh khác với ảnh kênh mặc định -> 422 từng ảnh
+        $images = array_map(fn ($i) => ['generation_id' => $i['generation_id'], 'output_id' => $i['output_id']],
+            $this->getJson("/api/v1/social/video-posts/images?channel_id={$this->channelIdOf($worker)}")->json('data'));
+        $body = [
+            'channel_id' => $otherId, 'platforms' => ['tiktok'], 'video_template_id' => $template->id,
+            'images' => $images, 'scheduled_at' => now()->addHour()->toIso8601String(), 'idempotency_key' => (string) Str::uuid(),
+        ];
+        $this->postJson('/api/v1/social/video-posts', $body)->assertStatus(422)
+            ->assertJsonValidationErrors(['images.0' => 'không thuộc kênh', 'images.1']);
+
+        // Đúng kênh: tạo được; sửa sang kênh khác -> 422
+        $id = $this->postJson('/api/v1/social/video-posts', ['channel_id' => $this->channelIdOf($worker)] + $body)->assertCreated()->json('data.id');
+        $post = SocialPost::query()->findOrFail($id);
+        $this->assertSame($this->channelIdOf($worker), $post->channel_id);
+        $this->assertSame($worker->id, $post->worker_id);
+        $this->putJson("/api/v1/social/video-posts/{$id}", $body)->assertStatus(422)
+            ->assertJsonValidationErrors(['channel_id' => 'không đổi kênh được']);
+    }
+
     public function test_outfit_images_are_not_used_for_video(): void
     {
         $shop = $this->creator();
@@ -129,8 +200,8 @@ class VideoPostTest extends TestCase
         $outfit = GenerationOutput::query()->whereHas('generation', fn ($q) => $q->where('kind', Generation::KIND_OUTFIT))->firstOrFail();
 
         // Ô chọn ảnh: chỉ 2 ảnh creative, theo sản phẩm lẫn "Tất cả ảnh"
-        $this->actingAs($shop)->getJson("/api/v1/social/video-posts/images?product_id={$product->id}")->assertOk()->assertJsonCount(2, 'data');
-        $this->getJson('/api/v1/social/video-posts/images')->assertOk()->assertJsonCount(2, 'data');
+        $this->actingAs($shop)->getJson("/api/v1/social/video-posts/images?product_id={$product->id}&channel_id={$this->shopChannel($shop)->id}")->assertOk()->assertJsonCount(2, 'data');
+        $this->getJson("/api/v1/social/video-posts/images?channel_id={$this->shopChannel($shop)->id}")->assertOk()->assertJsonCount(2, 'data');
 
         // Tự động: template 3 ảnh không đủ ảnh (ảnh phối đồ không tính)
         $this->template($shop, 3);
@@ -140,7 +211,7 @@ class VideoPostTest extends TestCase
         // Tạo tay gửi ảnh phối đồ -> 422
         $template = $this->template($shop, 1, 'Một ảnh');
         $this->postJson('/api/v1/social/video-posts', [
-            'worker_id' => $worker->id,
+            'channel_id' => $this->channelIdOf($worker),
             'platforms' => ['tiktok'],
             'video_template_id' => $template->id,
             'images' => [['generation_id' => $outfit->generation_id, 'output_id' => $outfit->id]],
@@ -330,10 +401,10 @@ class VideoPostTest extends TestCase
         [$worker, $token] = $this->worker($shop);
         $images = array_map(
             fn ($i) => ['generation_id' => $i['generation_id'], 'output_id' => $i['output_id']],
-            $this->actingAs($shop)->getJson("/api/v1/social/video-posts/images?product_id={$product->id}")->json('data'),
+            $this->actingAs($shop)->getJson("/api/v1/social/video-posts/images?product_id={$product->id}&channel_id={$this->shopChannel($shop)->id}")->json('data'),
         );
         $body = [
-            'worker_id' => $worker->id,
+            'channel_id' => $this->channelIdOf($worker),
             'platforms' => ['tiktok'],
             'video_template_id' => $template->id,
             'product_id' => $product->id,
@@ -345,7 +416,7 @@ class VideoPostTest extends TestCase
         // Sai số ảnh / template đã tắt / thiếu worker
         $this->postJson('/api/v1/social/video-posts', ['images' => $images] + $body)->assertStatus(422)->assertJsonValidationErrors('images');
         $this->postJson('/api/v1/social/video-posts', ['video_template_id' => $off->id] + $body)->assertStatus(422)->assertJsonValidationErrors('video_template_id');
-        $this->postJson('/api/v1/social/video-posts', ['worker_id' => null] + $body)->assertStatus(422)->assertJsonValidationErrors('worker_id');
+        $this->postJson('/api/v1/social/video-posts', ['channel_id' => null] + $body)->assertStatus(422)->assertJsonValidationErrors('channel_id');
         $this->postJson('/api/v1/social/video-posts', ['platforms' => []] + $body)->assertStatus(422)->assertJsonValidationErrors('platforms');
 
         $id = $this->postJson('/api/v1/social/video-posts', $body)->assertCreated()
@@ -381,9 +452,9 @@ class VideoPostTest extends TestCase
             ->assertJsonPath('data.last_error.code', SocialPost::PUBLISH_FAILED);
 
         // Sửa: số ảnh phải bằng số ảnh template
-        $images = $this->actingAs($shop)->getJson("/api/v1/social/video-posts/images?product_id={$product->id}")->assertOk()->json('data');
+        $images = $this->actingAs($shop)->getJson("/api/v1/social/video-posts/images?product_id={$product->id}&channel_id={$this->shopChannel($shop)->id}")->assertOk()->json('data');
         $body = [
-            'worker_id' => $worker->id,
+            'channel_id' => $this->channelIdOf($worker),
             'platforms' => ['tiktok', 'instagram'],
             'video_template_id' => $template->id,
             'product_id' => $product->id,
@@ -450,10 +521,10 @@ class VideoPostTest extends TestCase
         // Worker không gắn cho shop
         [$foreign] = $this->worker($this->creator());
         $this->actingAs($shop)->postJson('/api/v1/social/video-posts/auto', [
-            'worker_id' => $foreign->id, 'count' => 1, 'first_at' => now()->toIso8601String(), 'gap_min' => 50, 'gap_max' => 40,
+            'channel_id' => $this->channelIdOf($foreign), 'count' => 1, 'first_at' => now()->toIso8601String(), 'gap_min' => 50, 'gap_max' => 40,
             'idempotency_key' => 'k1',
         ])->assertStatus(422)->assertJsonValidationErrors('gap_max');
-        $this->auto($shop, $foreign)->assertStatus(422)->assertJsonValidationErrors('worker_id');
+        $this->auto($shop, $foreign)->assertStatus(422)->assertJsonValidationErrors('channel_id');
 
         $this->deleteJson("/api/v1/social/posts/{$id}")->assertNoContent();
 

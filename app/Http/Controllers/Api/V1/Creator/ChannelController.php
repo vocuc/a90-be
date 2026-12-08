@@ -260,6 +260,8 @@ class ChannelController extends Controller
             'platform' => $channel->platform,
             'is_active' => $channel->is_active,
             'worker' => $channel->worker ? ['id' => $channel->worker->id, 'name' => $channel->worker->name] : null,
+            // Chọn được ở ô "Kênh" khi tạo / sửa bài (bai-dang-theo-kenh.txt): đang bật + worker đăng bài đang bật, gắn cho shop
+            'can_post' => (bool) $channel->canPost(),
             'missing' => $channel->missing(),
             'created_at' => $channel->created_at,
         ];

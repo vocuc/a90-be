@@ -203,10 +203,12 @@ class ChannelTest extends TestCase
         $shop = $this->buyer();
         $worker = $this->publishWorker($shop);
         $post = $this->rawPost(['user_id' => $shop->id, 'status' => SocialPostStatus::PendingReview]);
-        $body = ['worker_id' => $worker->id, 'title' => 'x', 'platforms' => ['tiktok'], 'images' => [['generation_id' => 1, 'output_id' => 1]]];
+        // Chọn kênh (bai-dang-theo-kenh.txt): kênh không có worker -> 422
+        $channel = $this->channelFor($shop);
+        $body = ['channel_id' => $channel->id, 'title' => 'x', 'platforms' => ['tiktok'], 'images' => [['generation_id' => 1, 'output_id' => 1]]];
 
         $this->actingAs($shop)->postJson("/api/v1/social/posts/{$post->id}/publish", $body)
             ->assertStatus(422)
-            ->assertJsonValidationErrors('worker_id');
+            ->assertJsonValidationErrors(['channel_id' => 'Kênh chưa có worker đăng bài']);
     }
 }

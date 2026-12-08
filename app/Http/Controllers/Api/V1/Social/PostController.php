@@ -74,6 +74,7 @@ class PostController extends Controller
     public function storeFromImages(Request $request): JsonResponse
     {
         $data = $request->validate([
+            'channel_id' => ['required', 'integer'],
             'images' => ['required', 'array', 'min:1', 'max:'.SocialPost::MAX_IMAGES],
             'images.*.generation_id' => ['required', 'integer'],
             'images.*.output_id' => ['required', 'integer', 'distinct'],
@@ -85,11 +86,14 @@ class PostController extends Controller
             'images.max' => 'Tối đa '.SocialPost::MAX_IMAGES.' ảnh mỗi bài.',
             'images.*.output_id.distinct' => 'Ảnh bị chọn trùng.',
             'image_batch_id.exists' => 'Lô ảnh không tồn tại.',
+            'channel_id.required' => 'Chọn kênh.',
             ...self::contentMessages(),
         ]);
 
+        // Bài theo kênh (note/bai-dang-theo-kenh.txt ở repo frontend): ảnh / lô phải của kênh, bài giao worker của kênh
+        $channel = app(\App\Services\Social\VideoPostService::class)->findChannel($request->user(), (int) $data['channel_id']);
         $post = $this->posts->createFromImages(
-            $request->user(), array_values($data['images']), $data['idempotency_key'], $data, $data['image_batch_id'] ?? null, (bool) ($data['ai_content'] ?? false),
+            $request->user(), $channel, array_values($data['images']), $data['idempotency_key'], $data, $data['image_batch_id'] ?? null, (bool) ($data['ai_content'] ?? false),
         );
 
         return $this->resource($post)->response()->setStatusCode(201);
@@ -97,7 +101,7 @@ class PostController extends Controller
 
     /**
      * "Đăng bài" (note/gop-luong-dang-bai.txt ở repo frontend): body là toàn bộ chỉnh sửa trên trang + worker (chọn ở thanh
-     * tiêu đề), loại bài (photo | video: thêm video_template_id, đúng số ảnh template cần), nền tảng (một hoặc nhiều),
+     * tiêu đề) - nay chọn KÊNH (channel_id, bài đã có kênh không đổi; worker = worker của kênh), loại bài (photo | video: thêm video_template_id, đúng số ảnh template cần), nền tảng (một hoặc nhiều),
      * giờ đăng (không gửi: bây giờ). Bài sang queued, worker nhận khi tới giờ. Bài chờ gửi hoặc đang chờ tới giờ.
      */
     public function publish(Request $request, int $post, SocialPublishJobService $publisher): SocialPostResource
@@ -105,7 +109,7 @@ class PostController extends Controller
         $post = $this->findPost($request, $post);
         $data = $request->validate([
             ...self::contentRules(),
-            'worker_id' => ['required', 'integer'],
+            'channel_id' => ['required', 'integer'],
             'type' => ['nullable', Rule::in([SocialPost::TYPE_PHOTO, SocialPost::TYPE_VIDEO])],
             'video_template_id' => ['required_if:type,video', 'nullable', 'integer'],
             'product_id' => ['nullable', 'integer'],
@@ -117,7 +121,7 @@ class PostController extends Controller
             'images.*.output_id' => ['required_without:images.*.image_id', 'nullable', 'integer'],
             ...self::platformRules(),
         ], [
-            'worker_id.required' => 'Chọn worker.',
+            'channel_id.required' => 'Chọn kênh.',
             'video_template_id.required_if' => 'Chọn video template.',
             'images.max' => 'Tối đa '.SocialPost::MAX_IMAGES.' ảnh mỗi bài.',
             ...self::platformMessages(),
@@ -133,7 +137,7 @@ class PostController extends Controller
     }
 
     /**
-     * "Lập lịch đăng bài" nhiều lô (trang /batches ở repo frontend): mỗi lô thành 1 bài ảnh giao cho worker, giờ đăng dải
+     * "Lập lịch đăng bài" nhiều lô (trang /batches ở repo frontend): mỗi lô (phải là lô của kênh chọn) thành 1 bài ảnh giao cho worker của kênh, giờ đăng dải
      * đều từ start_at (lô đầu) tới end_at (lô cuối) theo thứ tự batch_ids. Chỉ kiểm tra rồi đưa vào queue
      * (CreateScheduledBatchPost, 1 job / lô), trả 202 ngay; bài hiện dần ở trang Bài đăng.
      * Gửi lại cùng idempotency_key: không tạo bài trùng.
@@ -144,7 +148,7 @@ class PostController extends Controller
         $data = $request->validate([
             'batch_ids' => ['required', 'array', 'min:1', 'max:'.self::SCHEDULE_MAX_BATCHES],
             'batch_ids.*' => ['integer', 'distinct', Rule::exists('image_batches', 'id')->where('user_id', $user->id)],
-            'worker_id' => ['required', 'integer'],
+            'channel_id' => ['required', 'integer'],
             'start_at' => ['required', 'date', 'after_or_equal:'.now()->subMinutes(5)->toIso8601String()],
             'end_at' => ['required', 'date', 'after_or_equal:start_at'],
             'ai_content' => ['nullable', 'boolean'],
@@ -154,13 +158,23 @@ class PostController extends Controller
             'batch_ids.required' => 'Chọn ít nhất một lô.',
             'batch_ids.max' => 'Tối đa '.self::SCHEDULE_MAX_BATCHES.' lô mỗi lần.',
             'batch_ids.*.exists' => 'Lô ảnh không tồn tại.',
-            'worker_id.required' => 'Chọn worker.',
+            'channel_id.required' => 'Chọn kênh.',
             'start_at.after_or_equal' => 'Giờ bắt đầu đã qua.',
             'end_at.after_or_equal' => 'Giờ kết thúc phải sau giờ bắt đầu.',
             ...self::platformMessages(),
         ]);
-        $worker = $publisher->findWorker($user, (int) $data['worker_id']);
+        $channel = $publisher->findChannel($user, (int) $data['channel_id']);
         $batchIds = array_map('intval', array_values($data['batch_ids']));
+
+        // Chỉ lô của kênh (note/bai-dang-theo-kenh.txt ở repo frontend)
+        $wrong = ImageBatch::query()->where('user_id', $user->id)->whereIn('id', $batchIds)
+            ->where(fn ($q) => $q->whereNull('channel_id')->orWhere('channel_id', '!=', $channel->id))
+            ->orderBy('id')->get(['id', 'title']);
+        if ($wrong->isNotEmpty()) {
+            throw ValidationException::withMessages([
+                'batch_ids' => 'Lô không thuộc kênh "'.$channel->name.'": '.$wrong->map(fn ($b) => $b->title ?: '#'.$b->id)->implode(', ').'.',
+            ]);
+        }
 
         // Lô chưa có ảnh nào xong (đang tạo / lỗi hết / đã tắt hết): báo ngay thay vì để job bỏ qua
         $ready = ImageBatch::query()->where('user_id', $user->id)->whereIn('id', $batchIds)
@@ -184,7 +198,7 @@ class PostController extends Controller
         foreach ($batchIds as $i => $batchId) {
             $at = $start->copy()->addSeconds((int) round($step * $i));
             CreateScheduledBatchPost::dispatch(
-                $user->id, $batchId, $worker->id, $platforms, $at->toIso8601String(), $aiContent,
+                $user->id, $batchId, $channel->worker_id, $platforms, $at->toIso8601String(), $aiContent,
                 'schedule:'.$data['idempotency_key'].':'.$batchId,
             );
             $schedule[] = ['batch_id' => $batchId, 'scheduled_at' => $at->toIso8601String()];

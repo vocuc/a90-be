@@ -51,20 +51,26 @@ class WorkerVideoImageController extends Controller
             throw ValidationException::withMessages(['user_id' => 'Worker gắn nhiều tài khoản: gửi user_id của shop cần lấy ảnh.']);
         }
 
-        $perProduct = $library->countsPerProduct($user->id);
+        // Chỉ ảnh của kênh có worker này (a90-fe note/bai-dang-theo-kenh.txt, 2026-12-08)
+        $channelId = \App\Models\Channel::query()->where('user_id', $user->id)->where('worker_id', $worker->id)->value('id');
+        if (! $channelId) {
+            throw new BusinessException('WORKER_NO_CHANNEL', 'Worker chưa thuộc kênh nào.', 409);
+        }
+
+        $perProduct = $library->countsPerProduct($user->id, $channelId);
         $candidates = $perProduct->filter(fn ($total) => $total >= $count)->keys();
         if ($candidates->isEmpty()) {
             $available = (int) ($perProduct->max() ?? 0);
             throw new BusinessException(
                 'NOT_ENOUGH_IMAGES',
-                "Không sản phẩm nào của shop đủ {$count} ảnh (nhiều nhất {$available}).",
+                "Không sản phẩm nào của kênh đủ {$count} ảnh (nhiều nhất {$available}).",
                 422,
                 ['available' => $available, 'required' => $count],
             );
         }
 
         $product = Product::query()->findOrFail($candidates->random());
-        $outputs = $library->productImages($user->id, $product->id)->inRandomOrder()->limit($count)->get(['id', 'image_path']);
+        $outputs = $library->productImages($user->id, $product->id, $channelId)->inRandomOrder()->limit($count)->get(['id', 'image_path']);
 
         return response()->json(['data' => [
             'account' => ['id' => $user->id, 'name' => $user->name],

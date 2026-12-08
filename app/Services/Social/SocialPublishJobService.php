@@ -8,6 +8,7 @@ use App\Enums\SocialPlatform;
 use App\Enums\SocialPostStatus;
 use App\Exceptions\BusinessException;
 use App\Models\GenerationOutput;
+use App\Models\Channel;
 use App\Models\SocialPost;
 use App\Models\SocialPublishJob;
 use App\Models\User;
@@ -41,19 +42,21 @@ class SocialPublishJobService
      * "Đăng bài": lưu toàn bộ chỉnh sửa + worker + nền tảng + giờ đăng, bài sang queued. Bài chờ gửi (pending_review) hoặc
      * đang chờ tới giờ (queued, worker chưa nhận). type video: đổi bài thành bài video (template + đúng số ảnh template cần).
      *
-     * @param  array{worker_id: int, type: string, video_template_id?: ?int, product_id?: ?int, platforms: string[], scheduled_at: CarbonInterface, images: array<int, array>, title?: ?string, content?: ?string, hashtags?: ?array}  $data
+     * @param  array{channel_id: int, type: string, video_template_id?: ?int, product_id?: ?int, platforms: string[], scheduled_at: CarbonInterface, images: array<int, array>, title?: ?string, content?: ?string, hashtags?: ?array}  $data
      */
     public function publish(User $user, SocialPost $post, array $data): SocialPost
     {
         $this->assertEditable($post);
 
-        $worker = $this->findWorker($user, (int) $data['worker_id']);
+        $channel = $this->findChannel($user, (int) $data['channel_id'], $post);
         $video = $data['type'] === SocialPost::TYPE_VIDEO;
         $template = $video ? $this->videos->resolveTemplate($user, (int) ($data['video_template_id'] ?? 0), $post->video_template_id) : null;
         $productId = $video ? $this->videos->resolveProductId($user, $data['product_id'] ?? null) : null;
         $platforms = $this->resolvePlatforms($post, $data['platforms']);
         $hashtags = SocialPost::normalizeHashtags($data['hashtags'] ?? []);
         $images = $this->resolveImages($user, $post, $data['images']);
+        // Ảnh có nguồn tạo ảnh phải của kênh của bài (note/bai-dang-theo-kenh.txt); ảnh tải lên (không có output) thì được
+        $this->posts->assertInChannel(collect($images)->map(fn ($img) => $img['output'])->filter(), $channel, 'images');
         if ($template && count($images) !== $template->image_count) {
             throw ValidationException::withMessages([
                 'images' => "Template \"{$template->name}\" cần đúng {$template->image_count} ảnh, bài đang có ".count($images).' ảnh.',
@@ -61,14 +64,15 @@ class SocialPublishJobService
         }
         $this->assertWithinLimits($platforms, SocialPost::description($data['content'] ?? null, $hashtags), $video ? 0 : count($images));
 
-        $post = DB::transaction(function () use ($user, $post, $data, $hashtags, $images, $platforms, $worker, $template, $productId) {
+        $post = DB::transaction(function () use ($user, $post, $data, $hashtags, $images, $platforms, $channel, $template, $productId) {
             $post = SocialPost::query()->lockForUpdate()->findOrFail($post->id);
             // Bấm đăng 2 lần / worker vừa nhận: 409, không ghi đè
             $this->assertEditable($post);
 
             $post->fill([
                 'type' => $template ? SocialPost::TYPE_VIDEO : SocialPost::TYPE_PHOTO,
-                'worker_id' => $worker->id,
+                'channel_id' => $channel->id,
+                'worker_id' => $channel->worker_id,
                 ...VideoPostService::templateSnapshot($template),
                 'product_id' => $productId,
                 'scheduled_at' => $data['scheduled_at'],
@@ -88,7 +92,7 @@ class SocialPublishJobService
             \App\Services\Channel\ChannelPlanService::syncPlanItemFromPost($post);
 
             $this->audit->log('social_post.publish', $post, [
-                'type' => $post->type, 'worker_id' => $worker->id, 'platforms' => $post->platforms, 'images' => count($images),
+                'type' => $post->type, 'channel_id' => $channel->id, 'worker_id' => $channel->worker_id, 'platforms' => $post->platforms, 'images' => count($images),
             ], $user->id);
 
             return $post;
@@ -237,10 +241,10 @@ class SocialPublishJobService
         });
     }
 
-    /** Worker đang bật được gắn cho shop; không thì 422 (chọn worker ở thanh tiêu đề / popup). */
-    public function findWorker(User $user, int $workerId): Worker
+    /** Kênh chọn cho bài (VideoPostService::findChannel): đang bật, có worker đăng bài; bài đã có kênh không đổi kênh. */
+    public function findChannel(User $user, int $channelId, ?SocialPost $post = null): Channel
     {
-        return $this->videos->findWorker($user, $workerId);
+        return $this->videos->findChannel($user, $channelId, $post);
     }
 
     private function assertEditable(SocialPost $post): void

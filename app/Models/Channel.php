@@ -150,6 +150,16 @@ class Channel extends Model
         return $this->belongsTo(Worker::class);
     }
 
+    /**
+     * Chọn được khi tạo / sửa bài (a90-fe note/bai-dang-theo-kenh.txt): kênh đang bật, có worker đăng bài đang bật được
+     * gắn cho chủ kênh.
+     */
+    public function canPost(): bool
+    {
+        return $this->is_active && $this->worker_id
+            && Worker::query()->assignedTo($this->user_id, Worker::TYPE_PUBLISH)->whereKey($this->worker_id)->exists();
+    }
+
     public function hashtags(): BelongsToMany
     {
         return $this->belongsToMany(Hashtag::class, 'channel_hashtag')

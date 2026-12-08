@@ -30,14 +30,14 @@ class VideoPostController extends Controller
     public function __construct(private VideoPostService $videos) {}
 
     /**
-     * "Tạo video": worker_id, platforms (mặc định ['tiktok']), count, first_at (giờ đăng bài đầu), gap_min / gap_max (phút giữa 2 bài liên tiếp).
+     * "Tạo video": channel_id (chỉ ảnh của kênh, worker của kênh dựng + đăng), platforms (mặc định ['tiktok']), count, first_at (giờ đăng bài đầu), gap_min / gap_max (phút giữa 2 bài liên tiếp).
      * 201 { data: { created, requested, stopped: null|no_template|not_enough_images, post_ids } }.
      * Không tạo được bài nào: 422 VIDEO_NO_TEMPLATE / VIDEO_NOT_ENOUGH_IMAGES.
      */
     public function auto(Request $request): JsonResponse
     {
         $data = $request->validate([
-            'worker_id' => ['required', 'integer'],
+            'channel_id' => ['required', 'integer'],
             'platforms' => ['nullable', 'array', 'min:1'],
             'platforms.*' => ['string', 'distinct', Rule::enum(SocialPlatform::class)],
             'count' => ['required', 'integer', 'min:1', 'max:'.VideoPostService::MAX_COUNT],
@@ -47,6 +47,7 @@ class VideoPostController extends Controller
             'idempotency_key' => ['required', 'string', 'max:80', 'regex:/^[A-Za-z0-9-]+$/'],
         ], [
             ...PostController::platformMessages(),
+            'channel_id.required' => 'Chọn kênh.',
             'count.max' => 'Mỗi lần tạo tối đa '.VideoPostService::MAX_COUNT.' bài.',
             'gap_max.gte' => 'Khoảng cách tối đa phải lớn hơn hoặc bằng tối thiểu.',
             'gap_min.max' => 'Khoảng cách tối đa '.VideoPostService::MAX_GAP_MINUTES.' phút.',
@@ -54,16 +55,16 @@ class VideoPostController extends Controller
         ]);
 
         $user = $request->user();
-        $worker = $this->videos->findWorker($user, (int) $data['worker_id']);
+        $channel = $this->videos->findChannel($user, (int) $data['channel_id']);
         $result = $this->videos->autoCreate(
-            $user, $worker, $data['platforms'] ?? [SocialPlatform::Tiktok->value], (int) $data['count'], Carbon::parse($data['first_at'])->setTimezone(config('app.timezone')),
+            $user, $channel, $data['platforms'] ?? [SocialPlatform::Tiktok->value], (int) $data['count'], Carbon::parse($data['first_at'])->setTimezone(config('app.timezone')),
             (int) $data['gap_min'], (int) $data['gap_max'], $data['idempotency_key'],
         );
 
         if ($result['created'] === 0) {
             throw match ($result['stopped']) {
                 VideoPostService::STOP_NO_TEMPLATE => new BusinessException('VIDEO_NO_TEMPLATE', 'Chưa có video template nào có số ảnh. Hãy thêm template hoặc điền số ảnh cho template.', 422),
-                default => new BusinessException('VIDEO_NOT_ENOUGH_IMAGES', 'Không sản phẩm nào có đủ ảnh cho các template. Hãy tạo thêm ảnh cho sản phẩm.', 422),
+                default => new BusinessException('VIDEO_NOT_ENOUGH_IMAGES', 'Không sản phẩm nào có đủ ảnh của kênh "'.$channel->name.'" cho các template. Hãy tạo thêm ảnh cho sản phẩm ở kênh này.', 422),
             };
         }
 
@@ -71,7 +72,7 @@ class VideoPostController extends Controller
     }
 
     /**
-     * Tab "Thủ công" của "Tạo video": worker_id, video_template_id, product_id?, images[{generation_id, output_id}] (đúng số
+     * Tab "Thủ công" của "Tạo video": channel_id (ảnh phải của kênh), video_template_id, product_id?, images[{generation_id, output_id}] (đúng số
      * ảnh template), scheduled_at, idempotency_key -> 201 { data: SocialPost }. AI viết nội dung (trừ phí, thiếu -> 402).
      */
     public function store(Request $request): JsonResponse
@@ -111,21 +112,23 @@ class VideoPostController extends Controller
     }
 
     /**
-     * Ảnh chọn cho bài trong popup Sửa: product_id -> ảnh của sản phẩm (trong các lô của shop); không gửi -> mọi ảnh đã
-     * tạo. Mới nhất trước. { data: [{ generation_id, output_id, thumb_url, image_url }], meta }.
+     * Ảnh chọn cho bài trong popup Sửa: channel_id (bắt buộc, chỉ ảnh của kênh - note/bai-dang-theo-kenh.txt ở repo
+     * frontend); product_id -> ảnh của sản phẩm; không gửi -> mọi ảnh đã tạo cho kênh. Mới nhất trước. { data: [{ generation_id, output_id, thumb_url, image_url }], meta }.
      */
     public function images(Request $request, ShopImageLibrary $library, MediaStorage $media): JsonResponse
     {
         $data = $request->validate([
+            'channel_id' => ['required', 'integer', Rule::exists('channels', 'id')->where('user_id', $request->user()->id)],
             'product_id' => ['nullable', 'integer'],
             'per_page' => ['nullable', 'integer', 'min:1', 'max:60'],
-        ]);
+        ], ['channel_id.required' => 'Chọn kênh.', 'channel_id.exists' => 'Kênh không tồn tại.']);
+        $channelId = (int) $data['channel_id'];
         $userId = $request->user()->id;
         if ($productId = $data['product_id'] ?? null) {
             Product::query()->accessibleBy($request->user())->findOrFail($productId);
         }
 
-        $page = ($productId ? $library->productImages($userId, (int) $productId) : $library->allImages($userId))
+        $page = ($productId ? $library->productImages($userId, (int) $productId, $channelId) : $library->allImages($userId, $channelId))
             ->latest('id')
             ->paginate($data['per_page'] ?? 40, ['id', 'generation_id', 'image_path', 'thumb_path']);
 
@@ -150,11 +153,11 @@ class VideoPostController extends Controller
             ->get(['id', 'name', 'video_url', 'image_count'])]);
     }
 
-    /** Worker, nền tảng, template, sản phẩm, ảnh, giờ đăng: dùng chung cho tạo thủ công và sửa. */
+    /** Kênh, nền tảng, template, sản phẩm, ảnh, giờ đăng: dùng chung cho tạo thủ công và sửa. */
     private static function selectionRules(): array
     {
         return [
-            'worker_id' => ['required', 'integer'],
+            'channel_id' => ['required', 'integer'],
             ...PostController::platformRules(),
             'video_template_id' => ['required', 'integer'],
             'product_id' => ['nullable', 'integer'],
@@ -169,7 +172,7 @@ class VideoPostController extends Controller
     {
         return [
             ...PostController::platformMessages(),
-            'worker_id.required' => 'Chọn worker.',
+            'channel_id.required' => 'Chọn kênh.',
             'video_template_id.required' => 'Chọn template.',
             'images.required' => 'Chọn ảnh cho bài.',
             'images.*.output_id.distinct' => 'Ảnh bị chọn trùng.',

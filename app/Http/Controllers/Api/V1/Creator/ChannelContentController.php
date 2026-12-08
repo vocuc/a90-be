@@ -310,13 +310,13 @@ class ChannelContentController extends Controller
         // mode: full = "Làm lại bài này" (mặc định), content = "Viết lại bằng AI" (chỉ viết lại chữ, giữ ảnh)
         $data = $request->validate([
             'mode' => ['nullable', Rule::in([ChannelPlanService::REDO_FULL, ChannelPlanService::REDO_CONTENT])],
-            // Bài tạo tay chưa giao worker (chưa thuộc kênh): worker đang chọn ở form -> bài thuộc kênh của worker đó
-            'worker_id' => ['nullable', 'integer'],
+            // Bài cũ chưa thuộc kênh: kênh đang chọn ở form -> bài thuộc kênh đó, giao worker của kênh
+            'channel_id' => ['nullable', 'integer'],
         ]);
         $model = $this->post($request, $post);
-        if (! $model->channel_id && ! empty($data['worker_id']) && $request->isMethod('post')) {
-            $model->worker_id = app(\App\Services\Social\VideoPostService::class)->findWorker($request->user(), (int) $data['worker_id'])->id;
-            $model->save(); // SocialPost::booted gắn channel_id theo worker
+        if (! $model->channel_id && ! empty($data['channel_id']) && $request->isMethod('post')) {
+            $channel = app(\App\Services\Social\VideoPostService::class)->findChannel($request->user(), (int) $data['channel_id']);
+            $model->fill(['channel_id' => $channel->id, 'worker_id' => $channel->worker_id])->save();
         }
         $model = $this->plans->requestRedo($model, $request->isMethod('post'), $data['mode'] ?? ChannelPlanService::REDO_FULL);
 

@@ -299,7 +299,7 @@ class SocialPost extends Model
 
     /**
      * Mọi bài thuộc 1 kênh (a90-fe note/xay-kenh-tiktok/dac-ta-giai-doan-1.txt mục 5.2): giao bài cho worker nào thì bài
-     * thuộc kênh của worker đó. Worker được chọn luôn đã thuộc kênh (VideoPostService::findWorker kiểm tra).
+     * thuộc kênh của worker đó. Nay người dùng chọn kênh (VideoPostService::findChannel), bài lấy worker của kênh.
      */
     protected static function booted(): void
     {

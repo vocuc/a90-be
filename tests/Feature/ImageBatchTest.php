@@ -8,6 +8,7 @@ use App\Models\GenerationOutput;
 use App\Models\ImageBatch;
 use App\Models\SocialPost;
 use App\Models\User;
+use App\Models\Worker;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -403,7 +404,17 @@ class ImageBatchTest extends TestCase
 
     private function postFromBatch(User $user, ImageBatch $batch, array $images): TestResponse
     {
+        // Bài theo kênh (a90-fe note/bai-dang-theo-kenh.txt): lô + ảnh gắn kênh có worker đăng bài
+        if (! $batch->channel_id) {
+            [$worker] = Worker::register('dang-'.Str::random(5), Worker::TYPE_PUBLISH);
+            $worker->users()->attach($user->id);
+            $channel = $this->channelFor($user, $worker);
+            $batch->update(['channel_id' => $channel->id]);
+            \App\Models\Generation::query()->whereIn('id', $batch->images()->pluck('generation_id'))->update(['channel_id' => $channel->id]);
+        }
+
         return $this->actingAs($user)->postJson('/api/v1/social/posts/from-images', [
+            'channel_id' => $batch->channel_id,
             'images' => array_map(fn ($image) => ['generation_id' => $image->generation_id, 'output_id' => $image->output_id], $images),
             'image_batch_id' => $batch->id,
             'idempotency_key' => (string) Str::uuid(),

@@ -7,6 +7,7 @@ use App\Enums\PlatformPublishStatus;
 use App\Enums\SocialPlatform;
 use App\Enums\SocialPostStatus;
 use App\Exceptions\BusinessException;
+use App\Models\Channel;
 use App\Models\GenerationOutput;
 use App\Models\ContentJob;
 use App\Models\ImageBatch;
@@ -46,21 +47,28 @@ class SocialPostService
      * @param  array<int, array{generation_id: int, output_id: int}>  $refs
      * @param  array{title?: ?string, content?: ?string, hashtags?: ?array}  $content  người dùng tự nhập (không bắt buộc)
      */
-    public function createFromImages(User $user, array $refs, string $idempotencyKey, array $content = [], ?int $batchId = null, bool $aiContent = false): SocialPost
+    public function createFromImages(User $user, Channel $channel, array $refs, string $idempotencyKey, array $content = [], ?int $batchId = null, bool $aiContent = false): SocialPost
     {
         $source = $batchId ? SocialPost::SOURCE_BATCH : SocialPost::SOURCE_EXISTING;
         if ($existing = $this->findExisting($user, $idempotencyKey, $source)) {
             return $existing;
         }
 
+        // Bài theo kênh (a90-fe note/bai-dang-theo-kenh.txt): lô và mọi ảnh phải của kênh đã chọn
+        if ($batchId && (int) ImageBatch::query()->whereKey($batchId)->value('channel_id') !== $channel->id) {
+            throw ValidationException::withMessages(['channel_id' => "Lô không thuộc kênh \"{$channel->name}\"."]);
+        }
         $outputs = $this->resolveOwnedOutputs($user, $refs, 'images');
+        $this->assertInChannel($outputs, $channel, 'images');
 
         try {
             $manual = self::manualContent($content);
             $aiContent = $aiContent && SocialContentJobService::enabled() && $manual['title'] === '' && trim((string) $manual['content']) === '' && ! $manual['hashtags'];
-            $post = DB::transaction(function () use ($user, $outputs, $idempotencyKey, $manual, $source, $batchId, $aiContent) {
+            $post = DB::transaction(function () use ($user, $channel, $outputs, $idempotencyKey, $manual, $source, $batchId, $aiContent) {
                 $post = SocialPost::query()->create([
                     'user_id' => $user->id,
+                    'channel_id' => $channel->id,
+                    'worker_id' => $channel->worker_id,
                     'status' => SocialPostStatus::Generating,
                     'source' => $source,
                     'ai_content' => $aiContent,
@@ -73,7 +81,7 @@ class SocialPostService
                 }
                 $this->imagesReady($post);
 
-                $this->audit->log('social_post.create', $post, ['source' => $source, 'image_batch_id' => $batchId, 'images' => $outputs->count(), 'ai_content' => $aiContent], $user->id);
+                $this->audit->log('social_post.create', $post, ['source' => $source, 'channel_id' => $channel->id, 'image_batch_id' => $batchId, 'images' => $outputs->count(), 'ai_content' => $aiContent], $user->id);
 
                 return $post;
             });
@@ -104,9 +112,11 @@ class SocialPostService
         }
         $platforms = array_values(array_unique($platforms));
         $maxImages = min(SocialPost::MAX_IMAGES, ...array_map(fn (string $p) => SocialPlatform::from($p)->maxImages(), $platforms));
-        $outputs = $batch->images()->with('output')->get()
+        // Chỉ ảnh của kênh của worker (bai-dang-theo-kenh.txt; lô đã kiểm tra đúng kênh lúc lập lịch)
+        $channelId = Channel::query()->where('user_id', $user->id)->where('worker_id', $worker->id)->value('id');
+        $outputs = $batch->images()->with('output.generation:id,channel_id')->get()
             ->map(fn ($image) => $image->output)
-            ->filter(fn (?GenerationOutput $output) => $output?->isUsable())
+            ->filter(fn (?GenerationOutput $output) => $output?->isUsable() && $channelId && $output->generation?->channel_id === $channelId)
             ->take($maxImages)
             ->values();
         if ($outputs->isEmpty()) {
@@ -116,13 +126,14 @@ class SocialPostService
         $aiContent = $aiContent && SocialContentJobService::enabled();
 
         try {
-            return DB::transaction(function () use ($user, $batch, $worker, $platforms, $scheduledAt, $aiContent, $idempotencyKey, $outputs) {
+            return DB::transaction(function () use ($user, $batch, $worker, $channelId, $platforms, $scheduledAt, $aiContent, $idempotencyKey, $outputs) {
                 $post = new SocialPost([
                     'user_id' => $user->id,
                     'status' => SocialPostStatus::Generating,
                     'source' => SocialPost::SOURCE_BATCH,
                     'ai_content' => $aiContent,
                     'image_batch_id' => $batch->id,
+                    'channel_id' => $channelId,
                     'worker_id' => $worker->id,
                     'scheduled_at' => $scheduledAt,
                     'platforms' => $platforms,
@@ -313,6 +324,26 @@ class SocialPostService
         }
 
         return $result;
+    }
+
+    /**
+     * Ảnh của bài phải là ảnh tạo cho kênh của bài (generations.channel_id; a90-fe note/bai-dang-theo-kenh.txt). Ảnh chưa
+     * gắn kênh cũng không được. Sai -> 422 "{field}.{i}": "Ảnh #n không thuộc kênh ...".
+     *
+     * @param  Collection<int, GenerationOutput>  $outputs  khoá = vị trí trong danh sách gửi lên
+     */
+    public function assertInChannel(Collection $outputs, Channel $channel, string $field): void
+    {
+        $channels = \App\Models\Generation::query()->whereIn('id', $outputs->pluck('generation_id')->unique())->pluck('channel_id', 'id');
+        $errors = [];
+        foreach ($outputs as $i => $output) {
+            if ((int) $channels->get($output->generation_id) !== $channel->id) {
+                $errors["{$field}.{$i}"] = 'Ảnh #'.($i + 1)." không thuộc kênh \"{$channel->name}\".";
+            }
+        }
+        if ($errors) {
+            throw ValidationException::withMessages($errors);
+        }
     }
 
     private function findExisting(User $user, string $idempotencyKey, string $source): ?SocialPost

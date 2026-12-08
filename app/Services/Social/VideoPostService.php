@@ -23,7 +23,7 @@ use Illuminate\Validation\ValidationException;
 
 /**
  * Bài đăng video có lịch (note/lap-lich-worker.txt ở repo frontend).
- * - Chủ shop bấm "Tạo video": chọn worker, nền tảng, số bài, giờ đăng bài đầu, khoảng cách tối thiểu / tối đa giữa 2 bài. Mỗi bài:
+ * - Chủ shop bấm "Tạo video": chọn kênh (worker của kênh dựng + đăng; chỉ ảnh của kênh), nền tảng, số bài, giờ đăng bài đầu, khoảng cách tối thiểu / tối đa giữa 2 bài. Mỗi bài:
  *   template ngẫu nhiên (có số ảnh), sản phẩm ngẫu nhiên đủ ảnh, ảnh ngẫu nhiên của sản phẩm; AI viết tiêu đề / nội dung /
  *   hashtag (trừ phí từng bài, hết tiền thì dừng, bài đã tạo giữ nguyên). Giờ bài sau = bài trước + số phút ngẫu nhiên.
  * - Sửa mọi thứ khi worker chưa nhận (queued) hoặc bài lỗi (pending_review).
@@ -55,7 +55,7 @@ class VideoPostService
      * @param  string[]  $platforms
      * @return array{created: int, requested: int, stopped: ?string, post_ids: int[]}
      */
-    public function autoCreate(User $user, Worker $worker, array $platforms, int $count, CarbonInterface $firstAt, int $gapMin, int $gapMax, string $idempotencyKey): array
+    public function autoCreate(User $user, Channel $channel, array $platforms, int $count, CarbonInterface $firstAt, int $gapMin, int $gapMax, string $idempotencyKey): array
     {
         $existing = SocialPost::query()
             ->where('user_id', $user->id)
@@ -67,7 +67,8 @@ class VideoPostService
         }
 
         $templates = VideoTemplate::query()->where('user_id', $user->id)->usable()->get();
-        $counts = $this->library->countsPerProduct($user->id);
+        // Chỉ ảnh của kênh (bai-dang-theo-kenh.txt)
+        $counts = $this->library->countsPerProduct($user->id, $channel->id);
 
         $ids = [];
         $stopped = null;
@@ -83,28 +84,28 @@ class VideoPostService
                 break;
             }
             [$template, $productId] = $pick;
-            $outputs = $this->library->productImagesForVideo($user->id, $productId, $template->image_count);
+            $outputs = $this->library->productImagesForVideo($user->id, $productId, $template->image_count, $channel->id);
 
             if ($i > 0) {
                 $at = $at->copy()->addMinutes(random_int($gapMin, $gapMax));
             }
 
-            $ids[] = $this->createPost($user, $worker, $platforms, $template, $productId, $outputs, $at, self::keyPrefix($idempotencyKey).$i)->id;
+            $ids[] = $this->createPost($user, $channel, $platforms, $template, $productId, $outputs, $at, self::keyPrefix($idempotencyKey).$i)->id;
         }
 
         $this->audit->log('video_post.auto_create', null, [
-            'worker_id' => $worker->id, 'platforms' => $platforms, 'requested' => $count, 'created' => count($ids), 'stopped' => $stopped,
+            'channel_id' => $channel->id, 'worker_id' => $channel->worker_id, 'platforms' => $platforms, 'requested' => $count, 'created' => count($ids), 'stopped' => $stopped,
         ], $user->id);
 
         return ['created' => count($ids), 'requested' => $count, 'stopped' => $stopped, 'post_ids' => $ids];
     }
 
     /**
-     * Tab "Thủ công" của popup "Tạo video": chủ shop tự chọn worker, template, sản phẩm, ảnh (đúng số ảnh template),
+     * Tab "Thủ công" của popup "Tạo video": chủ shop tự chọn kênh, template, sản phẩm, ảnh của kênh (đúng số ảnh template),
      * giờ đăng -> 1 bài. AI viết tiêu đề / nội dung / hashtag như tab tự động (trừ phí; không đủ tiền -> 402, không tạo).
      * Gửi lại cùng idempotency_key: trả bài đã tạo.
      *
-     * @param  array{worker_id: int, platforms: string[], video_template_id: int, product_id: ?int, images: array<int, array{generation_id: int, output_id: int}>, scheduled_at: CarbonInterface, idempotency_key: string}  $data
+     * @param  array{channel_id: int, platforms: string[], video_template_id: int, product_id: ?int, images: array<int, array{generation_id: int, output_id: int}>, scheduled_at: CarbonInterface, idempotency_key: string}  $data
      */
     public function manualCreate(User $user, array $data): SocialPost
     {
@@ -114,24 +115,24 @@ class VideoPostService
             return $existing;
         }
 
-        [$worker, $template, $productId, $outputs] = $this->resolveSelection($user, $data);
-        $post = $this->createPost($user, $worker, $data['platforms'], $template, $productId, $outputs, $data['scheduled_at'], $key);
+        [$channel, $template, $productId, $outputs] = $this->resolveSelection($user, $data);
+        $post = $this->createPost($user, $channel, $data['platforms'], $template, $productId, $outputs, $data['scheduled_at'], $key);
 
-        $this->audit->log('video_post.manual_create', $post, ['worker_id' => $worker->id, 'images' => $outputs->count()], $user->id);
+        $this->audit->log('video_post.manual_create', $post, ['channel_id' => $channel->id, 'images' => $outputs->count()], $user->id);
 
         return $post;
     }
 
     /**
-     * Kiểm tra lựa chọn của chủ shop (tạo thủ công / sửa): worker gắn cho shop, template của shop đang hiện + đang bật
+     * Kiểm tra lựa chọn của chủ shop (tạo thủ công / sửa): kênh (findChannel; bài đang sửa không đổi kênh), ảnh của kênh, template của shop đang hiện + đang bật
      * (template đã tắt chỉ giữ được nếu bài đang dùng sẵn: $currentTemplateId), sản phẩm của shop, ảnh của shop đúng số
      * ảnh template cần.
      *
-     * @return array{0: Worker, 1: VideoTemplate, 2: ?int, 3: Collection<int, GenerationOutput>}
+     * @return array{0: Channel, 1: VideoTemplate, 2: ?int, 3: Collection<int, GenerationOutput>}
      */
-    private function resolveSelection(User $user, array $data, ?int $currentTemplateId = null): array
+    private function resolveSelection(User $user, array $data, ?int $currentTemplateId = null, ?SocialPost $post = null): array
     {
-        $worker = $this->findWorker($user, (int) $data['worker_id']);
+        $channel = $this->findChannel($user, (int) $data['channel_id'], $post);
         $template = $this->resolveTemplate($user, (int) $data['video_template_id'], $currentTemplateId);
         $productId = $this->resolveProductId($user, $data['product_id'] ?? null);
         if (count($data['images']) !== $template->image_count) {
@@ -145,8 +146,9 @@ class VideoPostService
                 fn ($i) => ["images.{$i}" => 'Ảnh phối đồ không dùng để tạo video.'],
             )->all());
         }
+        $this->posts->assertInChannel($outputs, $channel, 'images');
 
-        return [$worker, $template, $productId, $outputs];
+        return [$channel, $template, $productId, $outputs];
     }
 
     /**
@@ -186,19 +188,20 @@ class VideoPostService
      * template cần. Bài đang chờ tới giờ: nền tảng mới chọn vào hàng chờ. Bài lỗi: không đổi trạng thái, vẫn chờ chủ shop
      * bấm "Đăng lại" (đăng lên các nền tảng đã chọn).
      *
-     * @param  array{worker_id: int, platforms: string[], video_template_id: int, product_id: ?int, images: array<int, array{generation_id: int, output_id: int}>, title?: ?string, content?: ?string, hashtags?: ?array, scheduled_at: string}  $data
+     * @param  array{channel_id: int, platforms: string[], video_template_id: int, product_id: ?int, images: array<int, array{generation_id: int, output_id: int}>, title?: ?string, content?: ?string, hashtags?: ?array, scheduled_at: string}  $data
      */
     public function update(User $user, SocialPost $post, array $data): SocialPost
     {
         $this->assertVideo($post);
-        [$worker, $template, $productId, $outputs] = $this->resolveSelection($user, $data, $post->video_template_id);
+        [$channel, $template, $productId, $outputs] = $this->resolveSelection($user, $data, $post->video_template_id, $post);
 
-        return DB::transaction(function () use ($user, $post, $data, $worker, $template, $productId, $outputs) {
+        return DB::transaction(function () use ($user, $post, $data, $channel, $template, $productId, $outputs) {
             $post = SocialPost::query()->lockForUpdate()->findOrFail($post->id);
             $this->assertEditable($post);
 
             $post->fill([
-                'worker_id' => $worker->id,
+                'channel_id' => $channel->id,
+                'worker_id' => $channel->worker_id,
                 ...self::templateSnapshot($template),
                 'product_id' => $productId,
                 'scheduled_at' => $data['scheduled_at'],
@@ -222,17 +225,27 @@ class VideoPostService
         });
     }
 
-    /** Worker đăng bài đang bật được gắn cho shop; không thì 422 (chọn worker ở trang bài / popup). */
-    public function findWorker(User $user, int $workerId): Worker
+    /**
+     * Kênh chọn khi tạo / sửa bài (a90-fe note/bai-dang-theo-kenh.txt, 2026-12-08): kênh của shop đang bật, có worker đăng
+     * bài đang bật được gắn cho shop. Bài sẽ giao worker của kênh. $post: bài đang sửa - đã có kênh thì không đổi kênh.
+     * Sai -> 422 channel_id.
+     */
+    public function findChannel(User $user, int $channelId, ?SocialPost $post = null): Channel
     {
-        $worker = Worker::query()->assignedTo($user->id, Worker::TYPE_PUBLISH)->find($workerId)
-            ?? throw ValidationException::withMessages(['worker_id' => 'Worker đăng bài không được gắn cho shop hoặc đang tắt.']);
-        // Mọi bài thuộc 1 kênh (a90-fe note/xay-kenh-tiktok/dac-ta-giai-doan-1.txt mục 5.2): worker phải thuộc 1 kênh của shop
-        if (! Channel::query()->where('user_id', $user->id)->where('worker_id', $worker->id)->exists()) {
-            throw ValidationException::withMessages(['worker_id' => 'Worker "'.$worker->name.'" chưa thuộc kênh nào. Vào Kênh TikTok tạo kênh cho worker này trước.']);
+        if ($post?->channel_id && $post->channel_id !== $channelId) {
+            $name = Channel::query()->whereKey($post->channel_id)->value('name') ?? '#'.$post->channel_id;
+            throw ValidationException::withMessages(['channel_id' => "Bài thuộc kênh \"{$name}\", không đổi kênh được."]);
+        }
+        $channel = Channel::query()->where('user_id', $user->id)->find($channelId)
+            ?? throw ValidationException::withMessages(['channel_id' => 'Chọn kênh.']);
+        if (! $channel->is_active) {
+            throw ValidationException::withMessages(['channel_id' => "Kênh \"{$channel->name}\" đang tắt."]);
+        }
+        if (! $channel->canPost()) {
+            throw ValidationException::withMessages(['channel_id' => 'Kênh chưa có worker đăng bài hoặc worker đang tắt.']);
         }
 
-        return $worker;
+        return $channel;
     }
 
     /**
@@ -258,18 +271,19 @@ class VideoPostService
      * @param  string[]  $platforms
      * @param  Collection<int, GenerationOutput>  $outputs
      */
-    private function createPost(User $user, Worker $worker, array $platforms, VideoTemplate $template, ?int $productId, Collection $outputs, CarbonInterface $at, string $key): SocialPost
+    private function createPost(User $user, Channel $channel, array $platforms, VideoTemplate $template, ?int $productId, Collection $outputs, CarbonInterface $at, string $key): SocialPost
     {
         $ai = SocialContentJobService::enabled();
 
-        return DB::transaction(function () use ($user, $worker, $platforms, $template, $productId, $outputs, $at, $key, $ai) {
+        return DB::transaction(function () use ($user, $channel, $platforms, $template, $productId, $outputs, $at, $key, $ai) {
             $post = new SocialPost([
                 'user_id' => $user->id,
                 'type' => SocialPost::TYPE_VIDEO,
                 'status' => SocialPostStatus::Generating,
                 'source' => SocialPost::SOURCE_VIDEO,
                 'ai_content' => $ai,
-                'worker_id' => $worker->id,
+                'channel_id' => $channel->id,
+                'worker_id' => $channel->worker_id,
                 ...self::templateSnapshot($template),
                 'product_id' => $productId,
                 'scheduled_at' => $at,

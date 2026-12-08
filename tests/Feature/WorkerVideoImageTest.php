@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\AuditLog;
+use App\Models\Generation;
 use App\Models\GenerationOutput;
 use App\Models\ImageBatch;
 use App\Models\Product;
@@ -43,6 +44,9 @@ class WorkerVideoImageTest extends TestCase
         [$worker, $token] = Worker::register('video-'.Str::random(6), Worker::TYPE_PUBLISH);
         if ($user) {
             $worker->users()->attach($user->id);
+            // Worker thuộc 1 kênh; ảnh đã tạo của shop (chưa gắn kênh) coi như tạo cho kênh này (bai-dang-theo-kenh.txt)
+            $channel = $this->channelFor($user, $worker);
+            Generation::query()->where('user_id', $user->id)->whereNull('channel_id')->update(['channel_id' => $channel->id]);
         }
 
         return [$worker, $token];
@@ -192,7 +196,26 @@ class WorkerVideoImageTest extends TestCase
         $this->withToken($token)->getJson('/api/v1/video-images?count=1&user_id='.$this->creator()->id)
             ->assertStatus(422)->assertJsonValidationErrors('user_id');
         // Shop chưa có sản phẩm đủ ảnh: qua bước chọn shop, báo thiếu ảnh
-        $this->withToken($token)->getJson("/api/v1/video-images?count=1&user_id={$shop2->id}")->assertStatus(422)
+        $this->withToken($token)->getJson("/api/v1/video-images?count=1&user_id={$shop->id}")->assertStatus(422)
             ->assertJsonPath('code', 'NOT_ENOUGH_IMAGES');
+        // Worker không thuộc kênh nào của shop 2 (bai-dang-theo-kenh.txt)
+        $this->withToken($token)->getJson("/api/v1/video-images?count=1&user_id={$shop2->id}")->assertStatus(409)
+            ->assertJsonPath('code', 'WORKER_NO_CHANNEL');
+    }
+
+    public function test_only_images_of_worker_channel(): void
+    {
+        $shop = $this->buyer();
+        $product = $this->product($shop);
+        $this->completedBatch($shop, 2, $product);
+        [$worker, $token] = $this->videoWorker($shop);
+        $this->images($token, 2)->assertOk();
+
+        // Ảnh chuyển sang kênh khác / bỏ kênh: worker không lấy được nữa
+        $other = $this->channelFor($shop);
+        Generation::query()->where('user_id', $shop->id)->update(['channel_id' => $other->id]);
+        $this->images($token, 1)->assertStatus(422)->assertJsonFragment(['available' => 0]);
+        Generation::query()->where('user_id', $shop->id)->update(['channel_id' => null]);
+        $this->images($token, 1)->assertStatus(422)->assertJsonFragment(['available' => 0]);
     }
 }

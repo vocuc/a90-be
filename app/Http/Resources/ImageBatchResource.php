@@ -16,7 +16,7 @@ use Illuminate\Http\Resources\Json\JsonResource;
  */
 class ImageBatchResource extends JsonResource
 {
-    public const RELATIONS = ['images.output', 'images.generation.creative', 'product.coverImage', 'group'];
+    public const RELATIONS = ['images.output', 'images.generation.creative', 'product.coverImage', 'group', 'channel:id,name'];
 
     public function toArray(Request $request): array
     {

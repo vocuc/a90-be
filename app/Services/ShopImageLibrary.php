@@ -83,11 +83,12 @@ class ShopImageLibrary
             ->get();
     }
 
-    /** Mọi ảnh creative dùng được người dùng đã tạo (cả lô tạo tay, lịch sử tạo ảnh). */
-    public function allImages(int $userId): Builder
+    /** Mọi ảnh creative dùng được người dùng đã tạo (cả lô tạo tay, lịch sử tạo ảnh). $channelId: chỉ ảnh của kênh đó. */
+    public function allImages(int $userId, ?int $channelId = null): Builder
     {
         return GenerationOutput::query()
             ->usable()
-            ->whereHas('generation', fn ($q) => $q->where('user_id', $userId)->where('kind', Generation::KIND_CREATIVE));
+            ->whereHas('generation', fn ($q) => $q->where('user_id', $userId)->where('kind', Generation::KIND_CREATIVE)
+                ->when($channelId, fn ($q) => $q->where('channel_id', $channelId)));
     }
 }

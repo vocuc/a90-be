@@ -794,6 +794,12 @@ class ChannelPlanService
 
                 continue;
             }
+            // Chỉ ảnh tạo cho kênh này (a90-fe note/bai-dang-theo-kenh.txt, 2026-12-08)
+            if ((int) $output->generation->channel_id !== $channel->id) {
+                $errors[] = 'Ảnh #'.($i + 1).' ('.self::ref($p['generation_id'], $p['output_id']).') không thuộc kênh này.';
+
+                continue;
+            }
             $rule = PostSamples::slideRule($sample, $i + $offset, count($parsed) + $offset);
             $kind = $output->generation->isOutfit() ? 'outfit' : 'product';
             if (in_array($rule['image'], ['product', 'outfit'], true) && $rule['image'] !== $kind) {

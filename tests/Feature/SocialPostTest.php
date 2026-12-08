@@ -7,6 +7,7 @@ use App\Enums\SocialPostStatus;
 use App\Jobs\CreateScheduledBatchPost;
 use App\Jobs\WriteSocialPostContent;
 use App\Models\AiCreative;
+use App\Models\Channel;
 use App\Models\Generation;
 use App\Models\Hashtag;
 use App\Models\ImageBatch;
@@ -66,13 +67,36 @@ class SocialPostTest extends TestCase
         $response = $this->generate($user, $creative)->assertStatus(202);
         $this->runWorker([null]);
         $generation = Generation::query()->with('outputs')->findOrFail($response->json('data.id'));
+        // Bài theo kênh (bai-dang-theo-kenh.txt): ảnh tạo cho kênh của shop
+        $generation->update(['channel_id' => $this->shopChannel($user)->id]);
 
         return ['generation_id' => $generation->id, 'output_id' => $generation->outputs[0]->id];
+    }
+
+    /** @var array<int, array{0: Worker, 1: string}> worker của kênh mặc định chưa được postWorker() trả ra */
+    private array $shopWorkers = [];
+
+    /** Kênh mặc định của shop (kênh có worker đầu tiên; chưa có thì tạo kèm worker đăng bài). */
+    private function shopChannel(User $user): Channel
+    {
+        $channel = $user->channels()->whereNotNull('worker_id')->orderBy('id')->first();
+        if ($channel) {
+            return $channel;
+        }
+        $this->shopWorkers[$user->id] = $pair = $this->newPostWorker($user, 'shop-worker');
+
+        return $user->channels()->where('worker_id', $pair[0]->id)->firstOrFail();
+    }
+
+    private function channelIdOf(Worker $worker): int
+    {
+        return (int) Channel::query()->where('worker_id', $worker->id)->value('id');
     }
 
     private function fromImages(User $user, array $images, array $extra = []): TestResponse
     {
         return $this->actingAs($user)->postJson('/api/v1/social/posts/from-images', array_merge([
+            'channel_id' => $this->shopChannel($user)->id,
             'images' => $images,
             'idempotency_key' => (string) Str::uuid(),
         ], $extra));
@@ -101,7 +125,7 @@ class SocialPostTest extends TestCase
     private function publishBody(SocialPost $post, Worker $worker, array $extra = []): array
     {
         return array_merge([
-            'worker_id' => $worker->id,
+            'channel_id' => $this->channelIdOf($worker),
             'title' => 'Tiêu đề đã sửa',
             'content' => 'Nội dung đã sửa',
             'hashtags' => ['a51', '#ChânDung'],
@@ -221,7 +245,7 @@ class SocialPostTest extends TestCase
     {
         $user = $this->buyer();
         $image = $this->completedImage($user);
-        $body = ['images' => [$image], 'idempotency_key' => 'same-key', 'ai_content' => true];
+        $body = ['channel_id' => $this->shopChannel($user)->id, 'images' => [$image], 'idempotency_key' => 'same-key', 'ai_content' => true];
 
         $first = $this->actingAs($user)->postJson('/api/v1/social/posts/from-images', $body)->assertCreated()->json('data.id');
         $second = $this->actingAs($user)->postJson('/api/v1/social/posts/from-images', $body)->assertCreated()->json('data.id');
@@ -301,7 +325,7 @@ class SocialPostTest extends TestCase
     public function test_ai_follows_channel_settings_and_length_limits(): void
     {
         $owner = $this->creator();
-        $this->channelFor($owner, null, ['requirements' => 'Luôn xưng shop', 'title_max' => 20, 'content_max' => 60]);
+        $this->shopChannel($owner)->update(['requirements' => 'Luôn xưng shop', 'title_max' => 20, 'content_max' => 60]);
         $this->aiResult = ['title' => str_repeat('Tiêu đề rất dài ', 5), 'content' => str_repeat('Nội dung dài. ', 20), 'hashtags' => []];
 
         $id = $this->fromImages($owner, [$this->completedImage($owner)], ['ai_content' => true])->json('data.id');
@@ -329,6 +353,19 @@ class SocialPostTest extends TestCase
 
     /** Worker đăng bài được admin gắn cho $user: [worker, token]. */
     private function postWorker(User $user, string $name = 'post-worker'): array
+    {
+        // Kênh mặc định đã tạo trước (ảnh / bài tạo trước khi test lấy worker): trả worker của kênh đó
+        if (isset($this->shopWorkers[$user->id])) {
+            $pair = $this->shopWorkers[$user->id];
+            unset($this->shopWorkers[$user->id]);
+
+            return $pair;
+        }
+
+        return $this->newPostWorker($user, $name);
+    }
+
+    private function newPostWorker(User $user, string $name): array
     {
         [$worker, $token] = Worker::register($name.'-'.Str::random(4), Worker::TYPE_PUBLISH);
         $worker->users()->attach($user->id);
@@ -522,9 +559,13 @@ class SocialPostTest extends TestCase
         [$worker] = $this->postWorker($user);
         [$foreign] = $this->postWorker($this->buyer(), 'foreign');
 
-        $this->publish($user, $post, ['worker_id' => null] + $this->publishBody($post, $worker))
-            ->assertStatus(422)->assertJsonValidationErrors(['worker_id' => 'Chọn worker.']);
-        $this->publish($user, $post, $this->publishBody($post, $foreign))->assertStatus(422)->assertJsonValidationErrors('worker_id');
+        $this->publish($user, $post, ['channel_id' => null] + $this->publishBody($post, $worker))
+            ->assertStatus(422)->assertJsonValidationErrors(['channel_id' => 'Chọn kênh.']);
+        $this->publish($user, $post, $this->publishBody($post, $foreign))->assertStatus(422)->assertJsonValidationErrors('channel_id');
+        // Bài đã có kênh không đổi kênh (bai-dang-theo-kenh.txt 2.4)
+        [$second] = $this->postWorker($user, 'second');
+        $this->publish($user, $post, $this->publishBody($post, $second))->assertStatus(422)
+            ->assertJsonValidationErrors(['channel_id' => 'không đổi kênh được']);
         $this->publish($user, $post, $this->publishBody($post, $worker, ['platforms' => []]))
             ->assertStatus(422)->assertJsonValidationErrors(['platforms' => 'Chọn ít nhất một nền tảng để đăng.']);
         $this->publish($user, $post, $this->publishBody($post, $worker, ['platforms' => ['youtube']]))
@@ -582,7 +623,7 @@ class SocialPostTest extends TestCase
         [$workerB] = $this->postWorker($user, 'worker-b');
         $postA = $this->pendingPost($user);
         $postB = $this->pendingPost($user);
-        $this->pendingPost($user); // chưa giao worker
+        $this->pendingPost($user)->update(['worker_id' => null]); // bài cũ chưa giao worker
         $postA->update(['worker_id' => $workerA->id]);
         $postB->update(['worker_id' => $workerB->id]);
 
@@ -625,8 +666,13 @@ class SocialPostTest extends TestCase
             'idempotency_key' => (string) Str::uuid(),
         ], ['Accept' => 'application/json'])->assertCreated()->json('data.id');
         $this->runWorker(array_fill(0, $quantity, null));
+        $batch = ImageBatch::query()->findOrFail($id);
+        // Lô + ảnh của kênh mặc định của shop (bai-dang-theo-kenh.txt)
+        $channelId = $this->shopChannel($user)->id;
+        $batch->update(['channel_id' => $channelId]);
+        Generation::query()->whereIn('id', $batch->images()->pluck('generation_id'))->update(['channel_id' => $channelId]);
 
-        return ImageBatch::query()->findOrFail($id);
+        return $batch->fresh();
     }
 
     private function scheduleBatches(User $user, array $body): TestResponse
@@ -647,7 +693,7 @@ class SocialPostTest extends TestCase
         $body = [
             // Thứ tự gửi lên = thứ tự đăng
             'batch_ids' => [$batches[2]->id, $batches[0]->id, $batches[1]->id],
-            'worker_id' => $worker->id,
+            'channel_id' => $this->channelIdOf($worker),
             'platforms' => ['tiktok', 'facebook'],
             'idempotency_key' => 'lich-1',
         ];
@@ -688,7 +734,7 @@ class SocialPostTest extends TestCase
         $batch = $this->completedBatch($user);
         [$worker] = $this->postWorker($user);
 
-        $this->scheduleBatches($user, ['batch_ids' => [$batch->id], 'worker_id' => $worker->id, 'ai_content' => true])
+        $this->scheduleBatches($user, ['batch_ids' => [$batch->id], 'channel_id' => $this->channelIdOf($worker), 'ai_content' => true])
             ->assertStatus(202);
 
         $post = SocialPost::query()->sole();
@@ -707,11 +753,50 @@ class SocialPostTest extends TestCase
         $batches = [$this->completedBatch($user), $this->completedBatch($user)];
         [$worker] = $this->postWorker($user);
 
-        $this->scheduleBatches($user, ['batch_ids' => [$batches[0]->id, $batches[1]->id], 'worker_id' => $worker->id])
+        $this->scheduleBatches($user, ['batch_ids' => [$batches[0]->id, $batches[1]->id], 'channel_id' => $this->channelIdOf($worker)])
             ->assertStatus(202);
 
         Queue::assertPushed(CreateScheduledBatchPost::class, 2);
         $this->assertSame(0, SocialPost::query()->count());
+    }
+
+    public function test_post_only_uses_images_and_batches_of_its_channel(): void
+    {
+        // a90-fe note/bai-dang-theo-kenh.txt: ảnh / lô kênh khác hoặc chưa gắn kênh không dùng được
+        $user = $this->buyer();
+        $image = $this->completedImage($user);
+        [$other] = $this->newPostWorker($user, 'kenh-2');
+        $otherChannel = $this->channelIdOf($other);
+
+        $this->fromImages($user, [$image], ['channel_id' => $otherChannel])
+            ->assertStatus(422)->assertJsonValidationErrors(['images.0' => 'không thuộc kênh']);
+        Generation::query()->whereKey($image['generation_id'])->update(['channel_id' => null]);
+        $this->fromImages($user, [$image])->assertStatus(422)->assertJsonValidationErrors('images.0');
+        $this->fromImages($user, [$image], ['channel_id' => 0])->assertStatus(422)->assertJsonValidationErrors('channel_id');
+
+        // Kênh tắt / không có worker không chọn được
+        Generation::query()->whereKey($image['generation_id'])->update(['channel_id' => $otherChannel]);
+        Channel::query()->whereKey($otherChannel)->update(['is_active' => false]);
+        $this->fromImages($user, [$image], ['channel_id' => $otherChannel])->assertStatus(422)->assertJsonValidationErrors('channel_id');
+        Channel::query()->whereKey($otherChannel)->update(['is_active' => true]);
+        $other->update(['is_active' => false]);
+        $this->fromImages($user, [$image], ['channel_id' => $otherChannel])->assertStatus(422)->assertJsonValidationErrors('channel_id');
+        $other->update(['is_active' => true]);
+
+        // Đúng kênh: bài có kênh + worker của kênh ngay khi tạo
+        $id = $this->fromImages($user, [$image], ['channel_id' => $otherChannel])->assertCreated()->json('data.id');
+        $post = SocialPost::query()->findOrFail($id);
+        $this->assertSame($otherChannel, $post->channel_id);
+        $this->assertSame($other->id, $post->worker_id);
+
+        // Lập lịch: lô kênh khác -> 422, không tạo bài
+        $batch = $this->completedBatch($user);
+        $this->scheduleBatches($user, ['batch_ids' => [$batch->id], 'channel_id' => $otherChannel])
+            ->assertStatus(422)->assertJsonValidationErrors(['batch_ids' => 'không thuộc kênh']);
+        $batch->update(['channel_id' => null]);
+        $this->scheduleBatches($user, ['batch_ids' => [$batch->id], 'channel_id' => $this->shopChannel($user)->id])
+            ->assertStatus(422)->assertJsonValidationErrors('batch_ids');
+        $this->assertSame(1, SocialPost::query()->count());
     }
 
     public function test_schedule_batches_validates_input(): void
@@ -722,20 +807,20 @@ class SocialPostTest extends TestCase
         [$worker] = $this->postWorker($user);
         [$otherWorker] = $this->postWorker($this->buyer(), 'other');
 
-        $this->scheduleBatches($user, ['batch_ids' => [$otherBatch->id], 'worker_id' => $worker->id])
+        $this->scheduleBatches($user, ['batch_ids' => [$otherBatch->id], 'channel_id' => $this->channelIdOf($worker)])
             ->assertStatus(422)->assertJsonValidationErrors('batch_ids.0');
-        $this->scheduleBatches($user, ['batch_ids' => [$batch->id], 'worker_id' => $otherWorker->id])
-            ->assertStatus(422)->assertJsonValidationErrors('worker_id');
-        $this->scheduleBatches($user, ['batch_ids' => [$batch->id], 'worker_id' => $worker->id, 'end_at' => '2030-01-01T08:00:00+07:00'])
+        $this->scheduleBatches($user, ['batch_ids' => [$batch->id], 'channel_id' => $this->channelIdOf($otherWorker)])
+            ->assertStatus(422)->assertJsonValidationErrors('channel_id');
+        $this->scheduleBatches($user, ['batch_ids' => [$batch->id], 'channel_id' => $this->channelIdOf($worker), 'end_at' => '2030-01-01T08:00:00+07:00'])
             ->assertStatus(422)->assertJsonValidationErrors('end_at');
-        $this->scheduleBatches($user, ['batch_ids' => [$batch->id], 'worker_id' => $worker->id, 'start_at' => '2020-01-01T08:00:00+07:00'])
+        $this->scheduleBatches($user, ['batch_ids' => [$batch->id], 'channel_id' => $this->channelIdOf($worker), 'start_at' => '2020-01-01T08:00:00+07:00'])
             ->assertStatus(422)->assertJsonValidationErrors('start_at');
-        $this->scheduleBatches($user, ['batch_ids' => [$batch->id], 'worker_id' => $worker->id, 'platforms' => []])
+        $this->scheduleBatches($user, ['batch_ids' => [$batch->id], 'channel_id' => $this->channelIdOf($worker), 'platforms' => []])
             ->assertStatus(422)->assertJsonValidationErrors('platforms');
 
         // Lô chưa có ảnh nào xong
         $batch->images()->with('output')->get()->each(fn ($image) => $image->output->update(['disabled_at' => now()]));
-        $this->scheduleBatches($user, ['batch_ids' => [$batch->id], 'worker_id' => $worker->id])
+        $this->scheduleBatches($user, ['batch_ids' => [$batch->id], 'channel_id' => $this->channelIdOf($worker)])
             ->assertStatus(422)->assertJsonValidationErrors('batch_ids');
         $this->assertSame(0, SocialPost::query()->count());
     }

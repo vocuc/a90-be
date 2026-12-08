@@ -649,7 +649,7 @@ class ChannelPlanTest extends TestCase
         $images = $post->images()->orderBy('position')->get();
         $this->app['auth']->forgetGuards();
         $this->actingAs($this->shop)->postJson("/api/v1/social/posts/{$post->id}/publish", [
-            'worker_id' => $this->channel->worker_id, 'type' => 'photo', 'platforms' => ['tiktok'],
+            'channel_id' => $this->channel->id, 'type' => 'photo', 'platforms' => ['tiktok'],
             'title' => 'Tiêu đề chủ shop sửa', 'content' => 'Caption chủ shop sửa', 'hashtags' => ['tet2027'],
             'scheduled_at' => $post->scheduled_at->toIso8601String(),
             'images' => $images->reverse()->map(fn ($i) => ['generation_id' => $i->generation_id, 'output_id' => $i->output_id])->values()->all(),
@@ -668,12 +668,12 @@ class ChannelPlanTest extends TestCase
         $this->actingAs($this->shop)->deleteJson("/api/v1/creator/channel-posts/{$post->id}/redo")->assertOk();
         $this->assertNull($post->fresh()->redo_mode);
 
-        // Bài tạo tay chưa giao worker (chưa thuộc kênh): gửi kèm worker đang chọn -> bài thuộc kênh của worker, rồi mới chờ viết lại
+        // Bài cũ chưa thuộc kênh: gửi kèm kênh đang chọn -> bài thuộc kênh đó (worker của kênh), rồi mới chờ viết lại
         $manual = SocialPost::query()->create(['user_id' => $this->shop->id, 'type' => 'photo', 'status' => SocialPostStatus::PendingReview,
             'source' => SocialPost::SOURCE_EXISTING, 'title' => 'Bài tay', 'content' => '', 'idempotency_key' => (string) Str::uuid()]);
         $this->actingAs($this->shop)->postJson("/api/v1/creator/channel-posts/{$manual->id}/redo", ['mode' => 'content'])
             ->assertStatus(409)->assertJsonPath('code', 'POST_NO_CHANNEL');
-        $this->actingAs($this->shop)->postJson("/api/v1/creator/channel-posts/{$manual->id}/redo", ['mode' => 'content', 'worker_id' => $this->channel->worker_id])
+        $this->actingAs($this->shop)->postJson("/api/v1/creator/channel-posts/{$manual->id}/redo", ['mode' => 'content', 'channel_id' => $this->channel->id])
             ->assertOk()->assertJsonPath('data.redo_mode', 'content');
         $manual->refresh();
         $this->assertSame([$this->channel->id, SocialPostStatus::PendingReview], [$manual->channel_id, $manual->status]);
