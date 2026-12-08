@@ -113,6 +113,8 @@ class SocialPostResource extends JsonResource
             'creative' => $creative ? ImageBatchService::creativeSummary($creative) : null,
             // creative | outfit_cover | outfit (lô phối đồ); mã lỗi để hiện "ChatGPT hết lượt"...
             'kind' => $image->generation?->kind ?? 'creative',
+            // Outfit OOTD worker phối đồ đã vẽ ảnh này (null = không phải ảnh outfit / ảnh cũ)
+            'outfit_id' => $image->generation?->outfit_id,
             'error_code' => $output?->status === OutputStatus::Failed ? $output->error_code : null,
         ];
     }
