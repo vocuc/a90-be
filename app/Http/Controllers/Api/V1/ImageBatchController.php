@@ -17,6 +17,7 @@ use App\Services\ImageBatchService;
 use App\Services\MediaStorage;
 use App\Services\OutfitBatchService;
 use App\Services\SettingService;
+use App\Services\StockBatchService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -147,7 +148,7 @@ class ImageBatchController extends Controller
     }
 
     /** "Tạo tự động": tạo lần lượt tới count lô, hết cặp hợp lệ thì dừng. */
-    public function autoStore(Request $request, AutoBatchService $auto): JsonResponse
+    public function autoStore(Request $request, AutoBatchService $auto, StockBatchService $stock): JsonResponse
     {
         if ($request->input('mode') === 'outfit') {
             return $this->outfitStore($request);
@@ -167,6 +168,8 @@ class ImageBatchController extends Controller
         $insertLogo = $this->insertLogo($request, $data);
         $workerId = Worker::imageWorkerIdFor($request->user()->id, $data['worker_id'] ?? null);
         $result = $auto->create($request->user(), (int) $data['count'], $insertLogo, $data['idempotency_key'], $seed, $workerId, self::productIds($data), self::channelId($data));
+        // Lô có kênh vào kho nguyên liệu của kênh đó (a90-fe note/kho-nguyen-lieu.txt)
+        $stock->addCreated($result['batches']);
         $batches = ImageBatch::query()
             ->whereKey(array_map(fn (ImageBatch $b) => $b->id, $result['batches']))
             ->withSummary()

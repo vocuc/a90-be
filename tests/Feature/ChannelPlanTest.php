@@ -1169,6 +1169,44 @@ class ChannelPlanTest extends TestCase
         $this->assertSame([$stockId, 'Tiêu đề làm lại', SocialPostStatus::Queued], [$post->image_batch_id, $post->title, $post->status]);
     }
 
+    public function test_owner_auto_batches_with_channel_go_to_stock_and_keep_normal_priority(): void
+    {
+        // Chủ shop bấm "Tạo tự động" có chọn kênh -> lô vào kho của kênh (chốt 2026-12-08), vẽ như thường
+        $creative = $this->publishedCreative($this->shop);
+        $this->actingAs($this->shop)->post('/api/v1/creator/products', [
+            'name' => 'Cao gót đỏ',
+            'images' => [['file' => UploadedFile::fake()->image('p.png', 32, 32), 'field_key' => 'anh_san_pham']],
+        ], ['Accept' => 'application/json'])->assertCreated();
+        $this->actingAs($this->shop)->postJson('/api/v1/creator/creative-groups', ['name' => 'Studio', 'creative_ids' => [$creative->id]])
+            ->assertCreated();
+        [$imageWorker, $imageToken] = Worker::register('anh-'.Str::random(4), Worker::TYPE_IMAGE);
+        $imageWorker->users()->attach($this->shop->id);
+        $auto = fn (array $extra = []) => $this->actingAs($this->shop)->postJson('/api/v1/image-batches/auto',
+            ['count' => 1, 'idempotency_key' => (string) Str::uuid(), ...$extra])->assertCreated()->json('data.batches.0.id');
+
+        $owned = $auto(['channel_id' => $this->channel->id]);
+        $noChannel = $auto();
+        $this->app['auth']->forgetGuards();
+        $batch = \App\Models\ImageBatch::query()->find($owned);
+        $this->assertSame([\App\Models\ImageBatch::STOCK_WAITING, false], [$batch->stock_state, $batch->stock_by_worker]);
+        $this->assertNull(\App\Models\ImageBatch::query()->find($noChannel)->stock_state);
+
+        // Lô chủ shop bấm được tính vào K: K = 1 đã đủ; K = 2 -> worker tạo thêm 1 lô (vẽ sau cùng)
+        $fill = fn (int $target) => $this->withToken($imageToken)->postJson('/api/v1/stock-batches/fill', ['target' => $target]);
+        $fill(1)->assertNoContent();
+        $byWorker = $fill(2)->assertCreated()->json('data.batch_id');
+        $this->assertTrue(\App\Models\ImageBatch::query()->find($byWorker)->stock_by_worker);
+
+        $order = [];
+        foreach (range(1, 3) as $_) {
+            $job = $this->withToken($imageToken)->getJson('/api/v1/worker-jobs')->assertOk()->json('data');
+            $order[] = \App\Models\ImageBatchImage::query()->where('output_id', $job['output_id'])->value('image_batch_id');
+            $this->completeJob($imageToken, $job['id'])->assertOk();
+        }
+        $this->assertSame([$owned, $noChannel, $byWorker], $order);
+        $this->assertSame(\App\Models\ImageBatch::STOCK_READY, \App\Models\ImageBatch::query()->find($owned)->stock_state);
+    }
+
     public function test_top_n_gets_collage_cover_from_content_worker(): void
     {
         // Mỗi ảnh 1 mẫu khác nhau (creative khác nhau)

@@ -68,7 +68,7 @@ class StockBatchService
                     continue;
                 }
                 if ($batch = $result['batches'][0] ?? null) {
-                    $batch->update(['stock_state' => ImageBatch::STOCK_WAITING]);
+                    $batch->update(['stock_state' => ImageBatch::STOCK_WAITING, 'stock_by_worker' => true]);
                     $this->refresh($batch->id);
 
                     return $batch->refresh();
@@ -78,6 +78,24 @@ class StockBatchService
             return null;
         } finally {
             $lock->release();
+        }
+    }
+
+    /**
+     * Lô chủ shop bấm "Tạo tự động" (chốt 2026-12-08) cũng vào kho của kênh đã chọn: chỉ lô có kênh, chưa là lô kho, chưa
+     * gắn bài (gửi lại cùng idempotency key trả lô cũ -> không đổi trạng thái lần nữa).
+     *
+     * @param  ImageBatch[]  $batches
+     */
+    public function addCreated(array $batches): void
+    {
+        foreach ($batches as $batch) {
+            $marked = ImageBatch::query()->whereKey($batch->id)->whereNotNull('channel_id')->whereNull('stock_state')
+                ->whereDoesntHave('posts')
+                ->update(['stock_state' => ImageBatch::STOCK_WAITING]);
+            if ($marked) {
+                $this->refresh($batch->id);
+            }
         }
     }
 

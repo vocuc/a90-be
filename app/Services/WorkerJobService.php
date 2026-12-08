@@ -92,9 +92,10 @@ class WorkerJobService
                     ->whereNull('b.title')
                     ->whereIn('pb.position', [1, 2])
                     ->whereIn('po.status', $pending))
-                // Ảnh lô kho chưa gắn bài (a90-fe note/kho-nguyen-lieu.txt) làm SAU mọi ảnh khác
+                // Ảnh lô kho do worker tự tạo, chưa gắn bài (a90-fe note/kho-nguyen-lieu.txt) làm SAU mọi ảnh khác; lô kho
+                // chủ shop bấm "Tạo tự động" vẽ như thường
                 ->orderByRaw('EXISTS (SELECT 1 FROM image_batch_images sb JOIN image_batches s ON s.id = sb.image_batch_id'
-                    .' WHERE sb.output_id = generation_outputs.id AND s.stock_state IN (?, ?))', ImageBatch::STOCK_COUNTED)
+                    .' WHERE sb.output_id = generation_outputs.id AND s.stock_by_worker = 1 AND s.stock_state IN (?, ?))', ImageBatch::STOCK_COUNTED)
                 ->orderBy('id')
                 ->lock('for update skip locked')
                 ->first();
