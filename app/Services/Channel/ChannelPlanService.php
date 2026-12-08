@@ -1028,6 +1028,7 @@ class ChannelPlanService
     /**
      * Bài video từ ảnh sản phẩm: video template đang bật của shop ngẫu nhiên trong các template mà sản phẩm đủ ảnh, ảnh =
      * ShopImageLibrary::productImagesForVideo (ít dùng cho video trước, mới trước) - như nút "Tạo video". Lỗi -> chuỗi lý do.
+     * Chỉ ảnh tạo cho KÊNH của kỳ (người dùng chốt 2026-12-08; ảnh kênh khác / không gắn kênh không dùng).
      *
      * @return array{template: VideoTemplate, outputs: Collection}|string
      */
@@ -1038,18 +1039,18 @@ class ChannelPlanService
             return "product_id {$productId} không phải sản phẩm đang bật của shop.";
         }
         $library = app(\App\Services\ShopImageLibrary::class);
-        $have = (int) ($library->countsPerProduct($user->id)->get($productId) ?? 0);
+        $have = (int) ($library->countsPerProduct($user->id, $channel->id)->get($productId) ?? 0);
         $templates = VideoTemplate::query()->where('user_id', $user->id)->usable()->get();
         if ($templates->isEmpty()) {
             return 'Shop chưa có video template đang bật, không làm được bài video.';
         }
         $fit = $templates->filter(fn (VideoTemplate $t) => $t->image_count <= $have);
         if ($fit->isEmpty()) {
-            return "Sản phẩm {$productId} mới có {$have} ảnh, không đủ cho video template nào (cần ít nhất {$templates->min('image_count')} ảnh). Chọn sản phẩm khác.";
+            return "Sản phẩm {$productId} mới có {$have} ảnh tạo cho kênh này, không đủ cho video template nào (cần ít nhất {$templates->min('image_count')} ảnh). Chọn sản phẩm khác.";
         }
         $template = $fit->random();
 
-        return ['template' => $template, 'outputs' => $library->productImagesForVideo($user->id, $productId, $template->image_count)];
+        return ['template' => $template, 'outputs' => $library->productImagesForVideo($user->id, $productId, $template->image_count, $channel->id)];
     }
 
     /** Bài Top N: N trong hook "Top N" = số ảnh; ảnh thứ k có chữ bắt đầu "#k"; N mẫu khác nhau (chỉ kiểm tra dữ liệu). */

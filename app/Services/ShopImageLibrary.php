@@ -21,9 +21,12 @@ class ShopImageLibrary
      * Số ảnh dùng được của từng sản phẩm ĐANG HOẠT ĐỘNG (dùng để chọn sản phẩm ngẫu nhiên: tạo bài video tự động,
      * API ảnh cho worker). Sản phẩm đã tắt hoặc đã xoá không được chọn.
      *
+     * $channelId: chỉ đếm ảnh tạo cho kênh đó (bài video trong kế hoạch kênh, người dùng chốt 2026-12-08: chỉ ảnh
+     * đúng kênh, ảnh không gắn kênh cũng không tính).
+     *
      * @return Collection<int, int> product_id => số ảnh
      */
-    public function countsPerProduct(int $userId): Collection
+    public function countsPerProduct(int $userId, ?int $channelId = null): Collection
     {
         return DB::table('generation_outputs')
             ->join('generations', 'generations.id', '=', 'generation_outputs.generation_id')
@@ -32,6 +35,7 @@ class ShopImageLibrary
             ->where('generations.user_id', $userId)
             ->where('generations.product_id', '>', 0)
             ->where('generations.kind', Generation::KIND_CREATIVE)
+            ->when($channelId, fn ($q) => $q->where('generations.channel_id', $channelId))
             ->where('generation_outputs.status', OutputStatus::Completed->value)
             ->whereNotNull('generation_outputs.image_path')
             ->whereNull('generation_outputs.disabled_at')
@@ -57,9 +61,11 @@ class ShopImageLibrary
      * "Đã dùng" = nằm trong bài video bất kỳ còn tồn tại (cả bài đang chờ đăng), nên các bài tạo trong cùng một lần bấm
      * không lặp ảnh khi sản phẩm còn đủ ảnh chưa dùng.
      *
+     * $channelId: chỉ ảnh tạo cho kênh đó (bài video trong kế hoạch kênh, 2026-12-08).
+     *
      * @return Collection<int, GenerationOutput>
      */
-    public function productImagesForVideo(int $userId, int $productId, int $limit): Collection
+    public function productImagesForVideo(int $userId, int $productId, int $limit, ?int $channelId = null): Collection
     {
         $uses = DB::table('social_post_images')
             ->join('social_posts', 'social_posts.id', '=', 'social_post_images.social_post_id')
@@ -67,7 +73,7 @@ class ShopImageLibrary
             ->where('social_posts.type', 'video')
             ->selectRaw('COUNT(*)');
 
-        return $this->productImages($userId, $productId)
+        return $this->productImages($userId, $productId, $channelId)
             ->select('generation_outputs.*')
             ->selectSub($uses, 'video_uses')
             ->orderBy('video_uses')

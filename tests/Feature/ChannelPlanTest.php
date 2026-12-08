@@ -1292,6 +1292,16 @@ class ChannelPlanTest extends TestCase
         // Không gửi hook: A51 lấy tiêu đề làm hook (bài không chữ trên video)
         $base = ['sample_key' => 'video_type_01', 'title' => 'Đi tiệc là phải đỏ', 'hashtags' => ['tet2027']];
 
+        // Chỉ ảnh tạo cho kênh của kỳ (2026-12-08): ảnh không gắn kênh / kênh khác không tính -> không đủ ảnh
+        $generationId = (int) explode('-', substr($refs[0], 1))[0];
+        Generation::query()->whereKey($generationId)->update(['channel_id' => null]);
+        $res = $this->api('POST', "channels/{$this->channel->id}/plans/{$planId}/items", ['items' => [
+            [...$base, 'slot_index' => 0, 'topic' => ['name' => 'Chủ đề slot 0'], 'product_id' => $product->id],
+        ]])->assertOk()->json('data');
+        $this->assertSame([], $res['accepted']);
+        $this->assertStringContainsString('mới có 0 ảnh tạo cho kênh này', implode(' ', $res['rejected'][0]['errors']));
+        Generation::query()->whereKey($generationId)->update(['channel_id' => $this->channel->id]);
+
         $res = $this->api('POST', "channels/{$this->channel->id}/plans/{$planId}/items", ['items' => [
             [...$base, 'slot_index' => 0, 'topic' => ['name' => 'Chủ đề slot 0'], 'product_id' => $product->id],
             [...$base, 'slot_index' => 1, 'topic' => ['name' => 'Chủ đề slot 1'], 'title' => 'Tiêu đề 2', 'product_id' => $empty->id],
