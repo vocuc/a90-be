@@ -7,6 +7,7 @@ use App\Enums\OutputStatus;
 use App\Exceptions\BusinessException;
 use App\Models\Generation;
 use App\Models\GenerationOutput;
+use App\Models\ImageBatch;
 use App\Models\ImageJob;
 use App\Models\User;
 use App\Models\Worker;
@@ -91,6 +92,9 @@ class WorkerJobService
                     ->whereNull('b.title')
                     ->whereIn('pb.position', [1, 2])
                     ->whereIn('po.status', $pending))
+                // Ảnh lô kho chưa gắn bài (a90-fe note/kho-nguyen-lieu.txt) làm SAU mọi ảnh khác
+                ->orderByRaw('EXISTS (SELECT 1 FROM image_batch_images sb JOIN image_batches s ON s.id = sb.image_batch_id'
+                    .' WHERE sb.output_id = generation_outputs.id AND s.stock_state IN (?, ?))', ImageBatch::STOCK_COUNTED)
                 ->orderBy('id')
                 ->lock('for update skip locked')
                 ->first();

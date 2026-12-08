@@ -1090,6 +1090,85 @@ class ChannelPlanTest extends TestCase
         $this->assertSame('Tiêu đề mới', $post->title);
     }
 
+    public function test_unboxing_takes_ready_stock_batch_and_redo_keeps_it(): void
+    {
+        // Kho nguyên liệu (a90-fe note/kho-nguyen-lieu.txt): worker tạo ảnh rảnh tạo sẵn lô cho sản phẩm x kênh đang hoạt động
+        $creative = $this->publishedCreative($this->shop);
+        $productId = $this->actingAs($this->shop)->post('/api/v1/creator/products', [
+            'name' => 'Cao gót đỏ',
+            'images' => [['file' => UploadedFile::fake()->image('p.png', 32, 32), 'field_key' => 'anh_san_pham']],
+        ], ['Accept' => 'application/json'])->assertCreated()->json('data.id');
+        $this->actingAs($this->shop)->postJson('/api/v1/creator/creative-groups', ['name' => 'Studio', 'creative_ids' => [$creative->id]])
+            ->assertCreated();
+        $this->app['auth']->forgetGuards();
+        // Kênh đang tắt: không tạo kho
+        $this->channelFor($this->shop, null, ['is_active' => false]);
+        [$imageWorker, $imageToken] = Worker::register('anh-'.Str::random(4), Worker::TYPE_IMAGE);
+        $imageWorker->users()->attach($this->shop->id);
+        $fill = fn (int $target = 1) => $this->withToken($imageToken)->postJson('/api/v1/stock-batches/fill', ['target' => $target]);
+
+        // Worker sai loại -> 409; K = 1: tạo 1 lô rồi đủ -> 204
+        $this->withToken($this->workerToken)->postJson('/api/v1/stock-batches/fill', ['target' => 1])->assertStatus(409);
+        $data = $fill()->assertCreated()->json('data');
+        $this->assertSame([$productId, $this->channel->id], [$data['product_id'], $data['channel_id']]);
+        $stockId = $data['batch_id'];
+        $this->assertSame(\App\Models\ImageBatch::STOCK_WAITING, \App\Models\ImageBatch::query()->find($stockId)->stock_state);
+        $fill()->assertNoContent();
+
+        // Ảnh lô thường tạo SAU vẫn được giao trước ảnh lô kho
+        $manual = $this->generate($this->shop, $creative, 1)->assertStatus(202)->json('data.id');
+        $this->app['auth']->forgetGuards();
+        $first = $this->withToken($imageToken)->getJson('/api/v1/worker-jobs')->assertOk()->json('data');
+        $this->assertSame($manual, GenerationOutput::query()->findOrFail($first['output_id'])->generation_id);
+        $this->completeJob($imageToken, $first['id'])->assertOk();
+        $job = $this->withToken($imageToken)->getJson('/api/v1/worker-jobs')->assertOk()->json('data.id');
+        $this->completeJob($imageToken, $job)->assertOk();
+        $this->assertSame(\App\Models\ImageBatch::STOCK_READY, \App\Models\ImageBatch::query()->find($stockId)->stock_state);
+        // Lệnh lập kế hoạch thấy số lô kho sẵn sàng
+        $this->api('POST', "channels/{$this->channel->id}/lineups", ['items' => [['sample_key' => 'unboxing', 'percent' => 100]]])->assertCreated();
+        $this->channel->lineups()->update(['status' => 'approved', 'approved_at' => now()]);
+        Product::query()->findOrFail($productId)->update(['tags' => ['kieu' => ['cao_got']]]);
+        $products = $this->api('GET', "channels/{$this->channel->id}/products")->assertOk()->json('data');
+        $this->assertSame(1, collect([...$products['products'], ...$products['unbox_only']])->firstWhere('id', $productId)['stock_ready'] ?? null);
+
+        // Duyệt kỳ: bài lấy lô kho -> vào hàng chờ đăng ngay, lô đã dùng
+        $planId = $this->context()['plan']['id'];
+        $this->api('POST', "channels/{$this->channel->id}/plans/{$planId}/items", ['items' => [[
+            'slot_index' => 0, 'sample_key' => 'unboxing', 'topic' => ['name' => 'Đi chúc Tết'],
+            'title' => 'Tết này diện đôi đỏ là chuẩn', 'hashtags' => ['tet2027'], 'product_batch' => ['product_id' => $productId],
+        ]]])->assertOk()->assertJsonPath('data.accepted', [0]);
+        $this->actingAs($this->shop)->postJson("/api/v1/creator/channels/{$this->channel->id}/plans/{$planId}/approve")->assertOk();
+        $this->app['auth']->forgetGuards();
+        $post = SocialPost::query()->where('channel_id', $this->channel->id)->where('sample_key', 'unboxing')->firstOrFail();
+        $this->assertSame($stockId, $post->image_batch_id);
+        $this->assertSame(SocialPostStatus::Queued, $post->status);
+        $stock = \App\Models\ImageBatch::query()->find($stockId);
+        $this->assertSame(\App\Models\ImageBatch::STOCK_USED, $stock->stock_state);
+        $this->assertNotNull($stock->stock_used_at);
+        $this->actingAs($this->shop)->getJson('/api/v1/image-batches?stock=1')->assertOk()
+            ->assertJsonPath('data.0.stock.state', 'used')->assertJsonPath('data.0.stock.post_id', $post->id);
+        $this->app['auth']->forgetGuards();
+
+        // Lô đã dùng không tính nữa -> worker tạo lô mới; lô có ảnh lỗi ra khỏi kho -> tạo bù
+        $next = $fill()->assertCreated()->json('data.batch_id');
+        $this->assertNotSame($stockId, $next);
+        $job = $this->withToken($imageToken)->getJson('/api/v1/worker-jobs')->assertOk()->json('data.id');
+        $this->failJob($imageToken, $job, 'MODEL_ERROR')->assertOk();
+        $this->assertSame(\App\Models\ImageBatch::STOCK_FAILED, \App\Models\ImageBatch::query()->find($next)->stock_state);
+        $fill()->assertCreated();
+        $fill()->assertNoContent();
+
+        // Làm lại bài (cùng sản phẩm): chỉ viết lại nội dung, giữ lô, bài vẫn sẵn sàng đăng
+        $this->actingAs($this->shop)->postJson("/api/v1/creator/channel-posts/{$post->id}/redo")->assertOk();
+        $this->app['auth']->forgetGuards();
+        $this->api('POST', "posts/{$post->id}/redo", [
+            'sample_key' => 'unboxing', 'topic' => ['name' => 'Đi chúc Tết'], 'title' => 'Tiêu đề làm lại',
+            'hashtags' => ['tet2027'], 'product_batch' => ['product_id' => $productId],
+        ])->assertOk();
+        $post->refresh();
+        $this->assertSame([$stockId, 'Tiêu đề làm lại', SocialPostStatus::Queued], [$post->image_batch_id, $post->title, $post->status]);
+    }
+
     public function test_top_n_gets_collage_cover_from_content_worker(): void
     {
         // Mỗi ảnh 1 mẫu khác nhau (creative khác nhau)

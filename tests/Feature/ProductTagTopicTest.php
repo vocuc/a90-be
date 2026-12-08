@@ -200,7 +200,7 @@ class ProductTagTopicTest extends TestCase
         // Sản phẩm đã gắn tag nhưng shop chưa tạo ảnh -> unbox_only (chỉ dùng cho bài đập hộp), không ref, không link ảnh nguyên liệu
         // Sản phẩm chỉ có ảnh của kênh khác cũng như chưa có ảnh
         $this->assertEqualsCanonicalizing([$noImage->id, $otherChannel->id], array_column($all['unbox_only'], 'id'));
-        $this->assertSame(['id', 'label', 'tags'], array_keys($all['unbox_only'][0]));
+        $this->assertSame(['id', 'label', 'tags', 'stock_ready'], array_keys($all['unbox_only'][0]));
         // Không có ảnh khung "Ảnh sản phẩm" -> không tạo lô được -> không trả
         $noImage->images()->where('field_key', 'anh_san_pham')->delete();
         $otherChannel->images()->where('field_key', 'anh_san_pham')->delete();

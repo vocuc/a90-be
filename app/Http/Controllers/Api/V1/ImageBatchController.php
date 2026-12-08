@@ -43,11 +43,14 @@ class ImageBatchController extends Controller
             'per_page' => ['nullable', 'integer', 'min:1', 'max:50'],
             // Lọc theo kênh lô tạo cho: id kênh | none (lô không theo kênh); không gửi = tất cả
             'channel' => ['nullable', 'string', 'regex:/^(\d+|none)$/'],
+            // Lô kho (a90-fe note/kho-nguyen-lieu.txt): 1 = chỉ lô kho
+            'stock' => ['nullable', 'boolean'],
         ]);
 
         $batches = ImageBatch::query()
             ->where('user_id', $request->user()->id)
             ->forChannel($data['channel'] ?? null)
+            ->when(! empty($data['stock']), fn ($q) => $q->whereNotNull('stock_state'))
             ->withSummary()
             ->latest('id')
             ->paginate($data['per_page'] ?? 20);

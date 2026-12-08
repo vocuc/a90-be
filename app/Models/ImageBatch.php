@@ -35,6 +35,18 @@ class ImageBatch extends Model
     /** Các outfit_mode mỗi ảnh outfit gắn 1 sản phẩm (lô không có ảnh bìa, bìa do content-worker dựng). */
     public const PRODUCT_MODES = [self::OUTFIT_MODE_PRODUCT, self::OUTFIT_MODE_STYLE];
 
+    /** Lô kho (stock_state, a90-fe note/kho-nguyen-lieu.txt): đang vẽ / xong hết chưa dùng / đã gắn bài / có ảnh lỗi. */
+    public const STOCK_WAITING = 'waiting';
+
+    public const STOCK_READY = 'ready';
+
+    public const STOCK_USED = 'used';
+
+    public const STOCK_FAILED = 'failed';
+
+    /** Lô kho đang tính vào số lô giữ sẵn của sản phẩm x kênh. */
+    public const STOCK_COUNTED = [self::STOCK_WAITING, self::STOCK_READY];
+
     public static function isProductMode(?string $mode): bool
     {
         return in_array($mode, self::PRODUCT_MODES, true);
@@ -44,7 +56,16 @@ class ImageBatch extends Model
 
     protected function casts(): array
     {
-        return ['hook_locked' => 'boolean', 'outfit_tags' => 'array', 'outfit_labels' => 'array'];
+        return ['hook_locked' => 'boolean', 'outfit_tags' => 'array', 'outfit_labels' => 'array', 'stock_used_at' => 'datetime'];
+    }
+
+    /** Lô có ảnh gắn sản phẩm $productId (sản phẩm chỉ lưu ở generations.product_id). */
+    public function scopeOfProduct(Builder $query, int $productId): Builder
+    {
+        return $query->whereExists(fn ($q) => $q->from('image_batch_images')
+            ->join('generations', 'generations.id', '=', 'image_batch_images.generation_id')
+            ->whereColumn('image_batch_images.image_batch_id', 'image_batches.id')
+            ->where('generations.product_id', $productId));
     }
 
     public function user(): BelongsTo

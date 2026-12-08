@@ -57,6 +57,12 @@ class ImageBatchResource extends JsonResource
                 'cover_url' => app(MediaStorage::class)->url($this->product->coverImage?->thumbPathOrOriginal()),
             ] : null,
             'group' => $this->group ? ['id' => $this->group->id, 'name' => $this->group->name] : null,
+            // Lô kho (a90-fe note/kho-nguyen-lieu.txt): state waiting | ready | used | failed; post_id = bài đã dùng lô
+            'stock' => $this->stock_state ? [
+                'state' => $this->stock_state,
+                'used_at' => $this->stock_used_at,
+                'post_id' => $this->stock_state === ImageBatch::STOCK_USED ? $this->posts()->orderBy('id')->value('id') : null,
+            ] : null,
             ...$counts,
             'cover_url' => $cover,
             'post_count' => (int) ($this->posts_count ?? $this->posts()->count()),

@@ -112,6 +112,24 @@ class AutoBatchService
         }
     }
 
+    /**
+     * Id sản phẩm đang bật của shop ghép được với ít nhất 1 nhóm Creative dùng cho kênh (cùng luật preview), cũ trước.
+     *
+     * @return int[]
+     */
+    public function pairableProducts(User $user, ?int $channelId): array
+    {
+        $products = Product::query()->accessibleBy($user)->active()->with('images')->orderBy('id')->get();
+        $groups = CreativeGroup::query()->where('user_id', $user->id)->forChannel($channelId)
+            ->with(['creatives.config', 'creatives.model'])->orderBy('id')->get();
+        if ($groups->isEmpty()) {
+            return [];
+        }
+
+        return $products->filter(fn (Product $p) => $groups->contains(fn (CreativeGroup $g) => (bool) $this->items($user, $p, $g->creatives)))
+            ->modelKeys();
+    }
+
     /** @param  int[]|null  $productIds */
     private function planner(User $user, ?array $productIds = null, ?int $channelId = null): AutoBatchPlanner
     {

@@ -8,6 +8,7 @@ use App\Models\GenerationOutput;
 use App\Models\Product;
 use App\Models\User;
 use App\Services\MediaStorage;
+use App\Services\StockBatchService;
 use App\Support\ProductTags;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -47,8 +48,10 @@ class ProductTagService
 
         $outputs = $this->recentOutputs($shop->id, $products->keys()->all(), $channel->id);
         $usage = $this->usage($channel, $products->keys()->all());
+        // Số lô kho sẵn sàng của sản phẩm cho kênh (a90-fe note/kho-nguyen-lieu.txt): bài unboxing ưu tiên sản phẩm còn kho
+        $stock = app(StockBatchService::class)->counts($channel->id);
 
-        $rows = $products->filter(fn (Product $p) => $outputs->has($p->id))->map(function (Product $p) use ($outputs, $usage) {
+        $rows = $products->filter(fn (Product $p) => $outputs->has($p->id))->map(function (Product $p) use ($outputs, $usage, $stock) {
             $o = $outputs->get($p->id)->random();
             $use = $usage->get($p->id);
 
@@ -58,13 +61,14 @@ class ProductTagService
                 'tags' => $p->tags,
                 'used' => (int) ($use->total ?? 0),
                 'last_used_at' => $use->last_at ?? null,
+                'stock_ready' => $stock[$p->id] ?? 0,
                 'ref' => ChannelPlanService::ref($o->generation_id, $o->id),
             ];
         })->sortBy([['used', 'asc'], ['last_used_at', 'asc']])->values();
 
         $unbox = $products->reject(fn (Product $p) => $outputs->has($p->id))
             ->filter(fn (Product $p) => $p->images()->where('field_key', self::TAG_FIELD_KEY)->exists())
-            ->map(fn (Product $p) => ['id' => $p->id, 'label' => $p->ai_label ?: $p->name, 'tags' => $p->tags])
+            ->map(fn (Product $p) => ['id' => $p->id, 'label' => $p->ai_label ?: $p->name, 'tags' => $p->tags, 'stock_ready' => $stock[$p->id] ?? 0])
             ->values();
 
         return [

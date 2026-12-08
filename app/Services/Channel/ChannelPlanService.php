@@ -26,7 +26,9 @@ use App\Services\AutoBatchService;
 use App\Services\ImageBatchService;
 use App\Services\OutfitBatchService;
 use App\Services\Social\SocialContentJobService;
+use App\Services\Social\SocialPostService;
 use App\Services\Social\VideoPostService;
+use App\Services\StockBatchService;
 use App\Support\PostSamples;
 use App\Support\ProductTags;
 use App\Support\VietnamHolidays;
@@ -66,6 +68,7 @@ class ChannelPlanService
         private ChannelTopicService $topics,
         private ProductTagService $productTags,
         private AutoBatchService $autoBatches,
+        private StockBatchService $stock,
     ) {}
 
     // ------------------------------------------------------------------ Context cho lệnh /lap-ke-hoach
@@ -1223,20 +1226,28 @@ class ChannelPlanService
             return $post;
         }
         if ($item->product_batch) {
-            // Ảnh tạo bằng lô tự động mới (unboxing): bài chờ ảnh xong rồi vào hàng chờ đăng, ảnh không chữ
-            $batch = $this->createProductBatch($channel, $item->product_batch, 'plan-item-'.$item->id);
+            // Unboxing (a90-fe note/kho-nguyen-lieu.txt): lấy lô kho đã vẽ xong của sản phẩm cho kênh -> bài vào hàng chờ
+            // đăng ngay; kho hết thì tạo lô tự động mới, bài chờ ảnh xong. Ảnh không chữ.
+            $batch = $this->productBatch($channel, $item->product_batch, 'plan-item-'.$item->id);
             $post->status = SocialPostStatus::Generating;
             $post->image_batch_id = $batch->id;
             $post->save();
             $this->syncImages($post, $this->batchImages($batch), null);
+            app(SocialPostService::class)->advanceIfReady($post->id);
 
-            return $post;
+            return $post->refresh();
         }
         $post->save();
         $this->syncImages($post, $item->images, $item->text_template_id);
         $this->contentJobs->queueForPost($post);
 
         return $post;
+    }
+
+    /** Lô ảnh cho bài unboxing: lô kho ready của sản phẩm cho kênh (đánh dấu đã dùng), hết kho thì tạo lô tự động mới. */
+    private function productBatch(Channel $channel, array $spec, string $key): ImageBatch
+    {
+        return $this->stock->take($channel, (int) $spec['product_id']) ?? $this->createProductBatch($channel, $spec, $key);
     }
 
     /** Tạo 1 lô tự động cho sản phẩm (planner chọn nhóm Creative của kênh ít lượt tạo nhất với sản phẩm), chèn logo nếu shop có logo. */
@@ -1756,8 +1767,13 @@ class ChannelPlanService
                 $data['images'] = $this->batchImages($batch);
                 $post->image_batch_id = $batch->id;
             } elseif ($data['product_batch']) {
-                // Làm lại bài lô ảnh sản phẩm: tạo lô tự động MỚI
-                $batch = $this->createProductBatch($channel, $data['product_batch'], 'redo-post-'.$post->id.'-'.now()->timestamp);
+                // Làm lại bài unboxing (chốt 2026-12-08): chỉ viết lại nội dung, GIỮ lô cũ khi vẫn là sản phẩm đó (bài chưa
+                // đăng). Đổi sản phẩm: lấy lô kho của sản phẩm mới, hết kho thì tạo lô mới.
+                $current = $post->image_batch_id
+                    ? ImageBatch::query()->withProductId()->find($post->image_batch_id) : null;
+                $batch = $current && (int) $current->product_id === (int) $data['product_batch']['product_id']
+                    ? $current
+                    : $this->productBatch($channel, $data['product_batch'], 'redo-post-'.$post->id.'-'.now()->timestamp);
                 $data['images'] = $this->batchImages($batch);
                 $post->image_batch_id = $batch->id;
             }
@@ -1780,6 +1796,8 @@ class ChannelPlanService
             $this->syncImages($post, $data['images'], $data['text_template_id']);
             if ($data['outfit'] || $data['product_batch']) {
                 $post->update(['status' => SocialPostStatus::Generating]);
+                // Lô đã vẽ xong (lô giữ lại / lô kho): không còn ảnh nào chốt nữa -> sang bước sau ngay
+                app(SocialPostService::class)->advanceIfReady($post->id);
             } else {
                 $this->contentJobs->queueForPost($post);
             }

@@ -24,6 +24,7 @@ use App\Http\Controllers\Api\V1\Shipping\ShippingOrderController;
 use App\Http\Controllers\Api\V1\Social\PostController;
 use App\Http\Controllers\Api\V1\Social\VideoPostController;
 use App\Http\Controllers\Api\V1\WorkerJobController;
+use App\Http\Controllers\Api\V1\WorkerStockBatchController;
 use App\Http\Controllers\Api\V1\WorkerVideoImageController;
 use App\Http\Controllers\Api\V1\WorkerVideoTemplateController;
 use Illuminate\Support\Facades\Route;
@@ -252,6 +253,9 @@ Route::prefix('v1/worker-jobs')->middleware('worker')->group(function () {
     Route::post('{id}/extend', [WorkerJobController::class, 'extend'])->whereNumber('id');
     Route::get('{id}/batch', [WorkerJobController::class, 'batch'])->whereNumber('id');
 });
+
+// Worker tạo ảnh rảnh: tạo 1 lô kho cho sản phẩm x kênh còn thiếu (a90-fe note/kho-nguyen-lieu.txt)
+Route::post('v1/stock-batches/fill', [WorkerStockBatchController::class, 'fill'])->middleware('worker');
 
 // Worker tạo video: gắn 1 tài khoản A51 (admin gắn), xin N ảnh ngẫu nhiên trong các lô ảnh của shop đó để dựng video.
 Route::get('v1/video-images', [WorkerVideoImageController::class, 'index'])->middleware('worker');
