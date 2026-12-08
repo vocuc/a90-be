@@ -11,6 +11,7 @@ use App\Http\Controllers\Api\V1\Creator\CreativeController;
 use App\Http\Controllers\Api\V1\Creator\CreativeGroupController;
 use App\Http\Controllers\Api\V1\Creator\CreativeImageController;
 use App\Http\Controllers\Api\V1\Creator\ProductController;
+use App\Http\Controllers\Api\V1\Creator\ProductVideoController;
 use App\Http\Controllers\Api\V1\Creator\ProfileController;
 use App\Http\Controllers\Api\V1\Creator\PromptTemplateController;
 use App\Http\Controllers\Api\V1\Creator\ShopWorkerController;
@@ -117,6 +118,10 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
             Route::get('products/{product}/shares', [ProductController::class, 'shares'])->whereNumber('product');
             Route::put('products/{product}/shares', [ProductController::class, 'updateShares'])->whereNumber('product');
             Route::get('products/{product}/images/{image}/file', [ProductController::class, 'imageFile'])->whereNumber(['product', 'image']);
+            // Video tài nguyên của sản phẩm (trang Tài nguyên sản phẩm, tab Video)
+            Route::get('products/{product}/videos', [ProductVideoController::class, 'index'])->whereNumber('product');
+            Route::post('products/{product}/videos', [ProductVideoController::class, 'store'])->whereNumber('product');
+            Route::delete('products/{product}/videos/{video}', [ProductVideoController::class, 'destroy'])->whereNumber(['product', 'video']);
             Route::get('creative-groups', [CreativeGroupController::class, 'index']);
             Route::post('creative-groups', [CreativeGroupController::class, 'store']);
             Route::put('creative-groups/{group}', [CreativeGroupController::class, 'update'])->whereNumber('group');

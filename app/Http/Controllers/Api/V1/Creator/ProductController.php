@@ -9,6 +9,7 @@ use App\Http\Resources\ProductResource;
 use App\Models\Hashtag;
 use App\Models\Product;
 use App\Models\ProductImage;
+use App\Models\ProductVideo;
 use App\Models\User;
 use App\Services\MediaStorage;
 use App\Services\SettingService;
@@ -306,7 +307,14 @@ class ProductController extends Controller
 
     public function destroy(Request $request, int $product): Response
     {
-        $this->findProduct($request, $product)->delete();
+        $product = $this->findProduct($request, $product);
+        // Video tài nguyên (của mọi tài khoản, kể cả người được chia sẻ) bị xoá theo sản phẩm (cascade) -> dọn file trên S3
+        $files = ProductVideo::query()->where('product_id', $product->id)->get(['path', 'thumb_path'])
+            ->flatMap(fn (ProductVideo $v) => [$v->path, $v->thumb_path])->filter()->values();
+        $product->delete();
+        foreach ($files as $path) {
+            $this->media->delete($path);
+        }
 
         return response()->noContent();
     }
