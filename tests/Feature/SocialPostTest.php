@@ -467,7 +467,7 @@ class SocialPostTest extends TestCase
             ->assertOk()->assertJsonPath('data.scheduled_at', '2030-01-01T02:00:00.000000Z');
         $this->claimPostJob($token)->assertNoContent();
 
-        $this->travelTo('2030-01-01 02:01:00');
+        $this->travelTo('2030-01-01T02:01:00Z'); // UTC: app chạy giờ Asia/Ho_Chi_Minh (e505483), giờ đăng 09:00 +07 = 02:00Z
         $this->claimPostJob($token)->assertOk()->assertJsonPath('data.request.post_id', $post->id);
     }
 
@@ -724,7 +724,7 @@ class SocialPostTest extends TestCase
 
         // Tới giờ worker nhận bài đầu
         $this->claimPostJob($token)->assertNoContent();
-        $this->travelTo('2030-01-01 02:01:00');
+        $this->travelTo('2030-01-01T02:01:00Z'); // UTC: app chạy giờ Asia/Ho_Chi_Minh (e505483), giờ đăng 09:00 +07 = 02:00Z
         $this->claimPostJob($token)->assertOk()->assertJsonPath('data.request.post_id', $posts[0]->id);
     }
 
