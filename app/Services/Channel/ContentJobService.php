@@ -202,6 +202,8 @@ class ContentJobService
             // Màu chữ thường / màu nhấn cụm *...* (bố cục có khung), null = tự động
             'text_color' => $cover['text_color'] ?? null,
             'key_color' => $cover['key_color'] ?? null,
+            // Cỡ chữ hook (% cỡ gốc), bản chụp cũ không có = 100
+            'text_scale' => (int) ($cover['text_scale'] ?? 100),
             'background' => $background,
         ];
     }

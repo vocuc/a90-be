@@ -91,6 +91,7 @@ class CoverTemplateController extends Controller
             'accent.regex' => 'Màu dạng #RRGGBB.',
             'text_color.regex' => 'Màu dạng #RRGGBB.',
             'key_color.regex' => 'Màu dạng #RRGGBB.',
+            'text_scale.between' => 'Cỡ chữ từ '.CoverTemplate::TEXT_SCALE_MIN.' đến '.CoverTemplate::TEXT_SCALE_MAX.'%.',
             'accent_opacity.between' => 'Độ đậm khung từ '.CoverTemplate::OPACITY_MIN.' đến 100%.',
         ];
     }

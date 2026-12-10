@@ -1002,7 +1002,11 @@ class SocialPostTest extends TestCase
             ->assertStatus(422)->assertJsonValidationErrors('accent_opacity');
         $this->actingAs($user)->postJson('/api/v1/creator/cover-templates', ['name' => 'x', 'layout' => 'ghep_4', 'text_color' => 'red'])
             ->assertStatus(422)->assertJsonValidationErrors('text_color');
-        $tpl = $this->coverTemplate($user, ['layout' => 'ghep_4', 'accent_opacity' => 60, 'text_color' => '#ffffff', 'key_color' => '#FF5CA8']);
+        $this->actingAs($user)->postJson('/api/v1/creator/cover-templates', ['name' => 'x', 'layout' => 'ghep_4', 'text_scale' => 200])
+            ->assertStatus(422)->assertJsonValidationErrors('text_scale');
+        $tpl = $this->coverTemplate($user, ['layout' => 'ghep_4', 'accent_opacity' => 60, 'text_color' => '#ffffff', 'key_color' => '#FF5CA8', 'text_scale' => 120]);
+        $this->assertSame(120, $tpl['text_scale']);
+        $this->assertSame(100, $this->coverTemplate($user)['text_scale'], 'Không gửi = 100');
         $this->assertSame(60, $tpl['accent_opacity']);
         $this->assertSame('#FFFFFF', $tpl['text_color']);
         // Tạp chí: không có khung chữ, luôn 100; màu nhấn là accent nên bỏ key_color
@@ -1018,7 +1022,7 @@ class SocialPostTest extends TestCase
         $job = $this->withToken($contentToken)->getJson('/api/v1/worker-jobs')->assertOk()
             ->assertJsonPath('data.request.cover.layout', 'ghep_4')->assertJsonPath('data.request.cover.background', null)
             ->assertJsonPath('data.request.cover.accent_opacity', 60)->assertJsonPath('data.request.cover.text_color', '#FFFFFF')
-            ->assertJsonPath('data.request.cover.key_color', '#FF5CA8')->json('data');
+            ->assertJsonPath('data.request.cover.key_color', '#FF5CA8')->assertJsonPath('data.request.cover.text_scale', 120)->json('data');
         $this->withToken($contentToken)->post("/api/v1/worker-jobs/{$job['id']}", ['status' => 'completed',
             'files' => [UploadedFile::fake()->image('a.jpg', 32, 32), UploadedFile::fake()->image('b.jpg', 32, 32)]],
             ['Accept' => 'application/json'])->assertOk();

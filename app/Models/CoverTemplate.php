@@ -69,6 +69,11 @@ class CoverTemplate extends Model
 
     public const SUBTITLE_MAX = 60;
 
+    /** Cỡ chữ hook (% so với cỡ gốc của bố cục), mọi bố cục. */
+    public const TEXT_SCALE_MIN = 60;
+
+    public const TEXT_SCALE_MAX = 160;
+
     /** Độ đậm khung chữ (%) thấp nhất: thấp hơn thì chữ khó đọc. */
     public const OPACITY_MIN = 10;
 
@@ -143,6 +148,7 @@ class CoverTemplate extends Model
             // Màu chữ thường / màu nhấn cụm *...*, null = tự động
             'text_color' => ['sometimes', 'nullable', 'string', 'regex:/^#[0-9A-Fa-f]{6}$/'],
             'key_color' => ['sometimes', 'nullable', 'string', 'regex:/^#[0-9A-Fa-f]{6}$/'],
+            'text_scale' => ['sometimes', 'nullable', 'integer', 'between:'.self::TEXT_SCALE_MIN.','.self::TEXT_SCALE_MAX],
             // Ảnh nền CHỈ để xem trước (upload_path từ POST /social/cover-backgrounds), null = bỏ
             'background_path' => ['sometimes', 'nullable', 'string', 'max:255'],
             'sample_keys' => ['sometimes', 'nullable', 'array'],
@@ -175,6 +181,7 @@ class CoverTemplate extends Model
             'text_color' => $color('text_color'),
             // Tạp chí: màu nhấn là accent
             'key_color' => (self::LAYOUTS[$layout]['key_color'] ?? false) ? $color('key_color') : null,
+            'text_scale' => (int) ((array_key_exists('text_scale', $data) ? $data['text_scale'] : $current?->text_scale) ?? 100),
             ...(array_key_exists('sample_keys', $data)
                 ? ['sample_keys' => array_values(array_unique(array_intersect($data['sample_keys'] ?? [], array_keys(self::sampleOptions()))))]
                 : []),
@@ -194,6 +201,7 @@ class CoverTemplate extends Model
             'accent_opacity' => $this->accent_opacity ?? 100,
             'text_color' => $this->text_color,
             'key_color' => $this->key_color,
+            'text_scale' => $this->text_scale ?? 100,
             'background' => $background,
         ];
     }
@@ -212,6 +220,7 @@ class CoverTemplate extends Model
             'accent_opacity' => $this->accent_opacity ?? 100,
             'text_color' => $this->text_color,
             'key_color' => $this->key_color,
+            'text_scale' => $this->text_scale ?? 100,
             // Chỉ để xem trước, bài không dùng (snapshot() không chép)
             'background_path' => $this->background_path,
             'background_url' => $this->background_path ? app(\App\Services\MediaStorage::class)->url($this->background_path) : null,
