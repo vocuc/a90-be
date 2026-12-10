@@ -120,8 +120,8 @@ class CoverTemplate extends Model
         $text = fn (string $key) => in_array($key, $fields, true)
             ? (trim((string) (array_key_exists($key, $data) ? $data[$key] : $current?->{$key})) ?: null) : null;
         $accent = array_key_exists('accent', $data) ? $data['accent'] : $current?->accent;
-        $background = (self::LAYOUTS[$layout]['background'] ?? false)
-            ? (array_key_exists('background_path', $data) ? $data['background_path'] : $current?->background_path) : null;
+        // Ảnh xem trước: mọi bố cục (Ghép 4: shop tải 1 ảnh đã ghép sẵn, worker vẫn ghép 4 ảnh đầu của bài)
+        $background = array_key_exists('background_path', $data) ? $data['background_path'] : $current?->background_path;
 
         return [
             ...(isset($data['name']) ? ['name' => trim($data['name'])] : []),

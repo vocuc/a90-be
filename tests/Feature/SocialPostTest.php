@@ -985,10 +985,11 @@ class SocialPostTest extends TestCase
             ->assertCreated()->json('data.id');
         $this->assertSame($bg['output_id'], SocialPost::query()->findOrFail($id)->cover['background']['output_id']);
 
-        // Đổi sang bố cục không cần nền: bỏ ảnh; gửi null: bỏ ảnh
-        $this->actingAs($user)->putJson("/api/v1/creator/cover-templates/{$tpl['id']}", ['layout' => 'ghep_4'])->assertJsonPath('data.background_path', null);
-        $this->actingAs($user)->putJson("/api/v1/creator/cover-templates/{$tpl['id']}", ['layout' => 'tap_chi', 'background_path' => $path])
-            ->assertJsonPath('data.background_path', $path);
+        // Ghép 4 cũng có ảnh xem trước (ảnh đã ghép sẵn), worker vẫn ghép 4 ảnh của bài; gửi null: bỏ ảnh
+        $this->actingAs($user)->putJson("/api/v1/creator/cover-templates/{$tpl['id']}", ['layout' => 'ghep_4'])->assertJsonPath('data.background_path', $path);
+        $id = $this->fromImages($user, [$this->completedImage($user)], ['hook' => 'Hook', 'cover' => ['template_id' => $tpl['id']]])
+            ->assertCreated()->json('data.id');
+        $this->assertNull(SocialPost::query()->findOrFail($id)->cover['background']);
         $this->actingAs($user)->putJson("/api/v1/creator/cover-templates/{$tpl['id']}", ['background_path' => null])->assertJsonPath('data.background_path', null);
     }
 
