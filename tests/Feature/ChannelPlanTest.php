@@ -1259,6 +1259,50 @@ class ChannelPlanTest extends TestCase
             ->assertJsonPath('data.request.images.0.text', '#1 Cao gót mới');
     }
 
+    public function test_top_n_with_cover_template(): void
+    {
+        // Mẫu bìa của shop (a90-fe note/mau-bia.txt): lệnh chọn mẫu tạp chí + ảnh nền riêng, content-worker vẽ bìa theo mẫu
+        $refs = [...$this->images(1), ...$this->images(1), ...$this->images(1), ...$this->images(1), ...$this->images(1), ...$this->images(1)];
+        $bg = $this->images(1)[0];
+        $tpl = \App\Models\CoverTemplate::query()->create(['user_id' => $this->shop->id, 'name' => 'Tạp chí đỏ', 'layout' => 'tap_chi',
+            'label' => 'TOP TUẦN', 'subtitle' => '{n} mẫu • kéo sang xem →', 'accent' => '#E53935', 'sample_keys' => ['top_n']]);
+        \App\Models\CoverTemplate::query()->create(['user_id' => $this->shop->id, 'name' => 'Chưa gắn', 'layout' => 'ghep_4', 'accent' => '#FFFFFF', 'sample_keys' => []]);
+        $this->api('POST', "channels/{$this->channel->id}/lineups", ['items' => [['sample_key' => 'top_n', 'percent' => 100]]])->assertCreated();
+        $this->channel->lineups()->update(['status' => 'approved', 'approved_at' => now()]);
+        $context = $this->context();
+        $this->assertSame([$tpl->id], array_column($context['cover_templates'], 'id'), 'Chỉ mẫu đã gắn dạng bài');
+        $planId = $context['plan']['id'];
+        $texts = ['#1 Cao gót, sang', '#2 Búp bê, êm', '#3 Sandal, mát', '#4 Sneaker, năng động', '#5 Boot, ấm', '#6 Mule, tiện'];
+        $top = ['slot_index' => 0, 'sample_key' => 'top_n', 'topic' => ['name' => 'Đi chúc Tết'], 'hook' => 'Top 6 đôi giày đi chúc Tết',
+            'images' => array_map(fn ($r, $t) => ['ref' => $r, 'text' => $t], $refs, $texts), 'title' => 'Bạn chốt số mấy?', 'hashtags' => ['tet2027'],
+            'cover_template_id' => $tpl->id];
+
+        $rejected = $this->api('POST', "channels/{$this->channel->id}/plans/{$planId}/items", ['items' => [
+            [...$top, 'slot_index' => 1],
+            [...$top, 'slot_index' => 2, 'cover_image' => $refs[0]],
+        ]])->json('data.rejected');
+        $this->assertStringContainsString('cover_image', implode(' ', $rejected[0]['errors']), 'Mẫu tạp chí cần ảnh nền');
+        $this->assertStringContainsString('ảnh riêng', implode(' ', $rejected[1]['errors']));
+
+        $r = $this->api('POST', "channels/{$this->channel->id}/plans/{$planId}/items", ['items' => [[...$top, 'cover_image' => $bg]]])->assertOk();
+        $this->assertSame([0], $r->json('data.accepted'), json_encode($r->json('data.rejected'), JSON_UNESCAPED_UNICODE));
+        $this->actingAs($this->shop)->postJson("/api/v1/creator/channels/{$this->channel->id}/plans/{$planId}/approve")->assertOk();
+        $post = SocialPost::query()->where('channel_id', $this->channel->id)->firstOrFail();
+        $this->assertSame('tap_chi', $post->cover['layout']);
+
+        $job = $this->withToken($this->contentToken)->getJson('/api/v1/worker-jobs')->assertOk()
+            ->assertJsonPath('data.request.cover_collage', false)
+            ->assertJsonPath('data.request.cover.layout', 'tap_chi')
+            ->assertJsonPath('data.request.cover.subtitle', '6 mẫu • kéo sang xem →')
+            ->json('data');
+        $this->assertNotEmpty($job['request']['cover']['background']);
+        $make = fn ($k) => array_map(fn ($i) => UploadedFile::fake()->image("t{$i}.jpg", 30, 40), range(1, $k));
+        $this->withToken($this->contentToken)->post("/api/v1/worker-jobs/{$job['id']}", ['status' => 'completed', 'files' => $make(7)],
+            ['Accept' => 'application/json'])->assertOk();
+        $this->assertSame(7, $post->images()->count());
+        $this->assertSame(SocialPostStatus::Queued, $post->fresh()->status);
+    }
+
     public function test_photo_post_with_text_needs_content_worker(): void
     {
         $refs = $this->images(2);
