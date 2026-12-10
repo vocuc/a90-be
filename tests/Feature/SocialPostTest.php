@@ -909,6 +909,7 @@ class SocialPostTest extends TestCase
             ->assertJsonPath('data.request.cover.label', 'TOP TUẦN NÀY')
             ->assertJsonPath('data.request.cover.subtitle', '2 mẫu • kéo sang xem →')
             ->assertJsonPath('data.request.cover.accent', '#FF5CA8')
+            ->assertJsonPath('data.request.cover.accent_opacity', 100)
             ->assertJsonPath('data.request.images.1.text', 'Đi làm cả ngày')
             ->json('data');
         $this->assertNotEmpty($job['request']['cover']['background']);
@@ -997,14 +998,20 @@ class SocialPostTest extends TestCase
     {
         $user = $this->creator();
         [, $contentToken] = $this->contentWorker($user);
-        $tpl = $this->coverTemplate($user, ['layout' => 'ghep_4']);
+        $this->actingAs($user)->postJson('/api/v1/creator/cover-templates', ['name' => 'x', 'layout' => 'ghep_4', 'accent_opacity' => 5])
+            ->assertStatus(422)->assertJsonValidationErrors('accent_opacity');
+        $tpl = $this->coverTemplate($user, ['layout' => 'ghep_4', 'accent_opacity' => 60]);
+        $this->assertSame(60, $tpl['accent_opacity']);
+        // Tạp chí: không có khung chữ, luôn 100
+        $this->assertSame(100, $this->coverTemplate($user, ['accent_opacity' => 40])['accent_opacity']);
         $id = $this->fromImages($user, [$this->completedImage($user)], [
             'hook' => 'Giày đi Tết', 'cover' => ['template_id' => $tpl['id']], 'ai_content' => true,
         ])->assertCreated()->json('data.id');
         $this->assertSame([], $this->aiCalls, 'AI viết sau khi dựng xong');
 
         $job = $this->withToken($contentToken)->getJson('/api/v1/worker-jobs')->assertOk()
-            ->assertJsonPath('data.request.cover.layout', 'ghep_4')->assertJsonPath('data.request.cover.background', null)->json('data');
+            ->assertJsonPath('data.request.cover.layout', 'ghep_4')->assertJsonPath('data.request.cover.background', null)
+            ->assertJsonPath('data.request.cover.accent_opacity', 60)->json('data');
         $this->withToken($contentToken)->post("/api/v1/worker-jobs/{$job['id']}", ['status' => 'completed',
             'files' => [UploadedFile::fake()->image('a.jpg', 32, 32), UploadedFile::fake()->image('b.jpg', 32, 32)]],
             ['Accept' => 'application/json'])->assertOk();

@@ -21,7 +21,7 @@ class CoverTemplate extends Model
 
     /**
      * Bố cục: name, fields (ô chữ chủ shop điền), background (cần 1 ảnh nền riêng), accent (màu nhấn dùng để làm gì),
-     * default_accent.
+     * default_accent, opacity (màu nhấn là KHUNG chữ: chỉnh được độ đậm accent_opacity).
      */
     public const LAYOUTS = [
         'ghep_4' => [
@@ -31,6 +31,7 @@ class CoverTemplate extends Model
             'background' => false,
             'accent' => 'Màu khung chữ (chữ tự đen / trắng theo độ sáng khung)',
             'default_accent' => '#FFFFFF',
+            'opacity' => true,
         ],
         'tap_chi' => [
             'name' => 'Tạp chí',
@@ -39,6 +40,7 @@ class CoverTemplate extends Model
             'background' => true,
             'accent' => 'Màu nhãn + cụm *...* trong hook',
             'default_accent' => '#FF5CA8',
+            'opacity' => false,
         ],
         'hook_anh_dau' => [
             'name' => 'Hook trên ảnh nền',
@@ -47,6 +49,7 @@ class CoverTemplate extends Model
             'background' => true,
             'accent' => 'Màu khung chữ (chữ tự đen / trắng theo độ sáng khung)',
             'default_accent' => '#FFFFFF',
+            'opacity' => true,
         ],
     ];
 
@@ -55,6 +58,9 @@ class CoverTemplate extends Model
     public const LABEL_MAX = 30;
 
     public const SUBTITLE_MAX = 60;
+
+    /** Độ đậm khung chữ (%) thấp nhất: thấp hơn thì chữ khó đọc. */
+    public const OPACITY_MIN = 10;
 
     protected $guarded = ['id'];
 
@@ -105,6 +111,7 @@ class CoverTemplate extends Model
             'label' => ['sometimes', 'nullable', 'string', 'max:'.self::LABEL_MAX],
             'subtitle' => ['sometimes', 'nullable', 'string', 'max:'.self::SUBTITLE_MAX],
             'accent' => ['sometimes', 'nullable', 'string', 'regex:/^#[0-9A-Fa-f]{6}$/'],
+            'accent_opacity' => ['sometimes', 'nullable', 'integer', 'between:'.self::OPACITY_MIN.',100'],
             // Ảnh nền CHỈ để xem trước (upload_path từ POST /social/cover-backgrounds), null = bỏ
             'background_path' => ['sometimes', 'nullable', 'string', 'max:255'],
             'sample_keys' => ['sometimes', 'nullable', 'array'],
@@ -130,6 +137,9 @@ class CoverTemplate extends Model
             'subtitle' => $text('subtitle'),
             'accent' => strtoupper($accent ?: self::LAYOUTS[$layout]['default_accent']),
             'background_path' => $background ?: null,
+            // Bố cục không có khung chữ: luôn 100
+            'accent_opacity' => (self::LAYOUTS[$layout]['opacity'] ?? false)
+                ? (int) ((array_key_exists('accent_opacity', $data) ? $data['accent_opacity'] : $current?->accent_opacity) ?? 100) : 100,
             ...(array_key_exists('sample_keys', $data)
                 ? ['sample_keys' => array_values(array_unique(array_intersect($data['sample_keys'] ?? [], array_keys(self::sampleOptions()))))]
                 : []),
@@ -146,6 +156,7 @@ class CoverTemplate extends Model
             'label' => $this->label,
             'subtitle' => $this->subtitle,
             'accent' => $this->accent,
+            'accent_opacity' => $this->accent_opacity ?? 100,
             'background' => $background,
         ];
     }
@@ -161,6 +172,7 @@ class CoverTemplate extends Model
             'label' => $this->label,
             'subtitle' => $this->subtitle,
             'accent' => $this->accent,
+            'accent_opacity' => $this->accent_opacity ?? 100,
             // Chỉ để xem trước, bài không dùng (snapshot() không chép)
             'background_path' => $this->background_path,
             'background_url' => $this->background_path ? app(\App\Services\MediaStorage::class)->url($this->background_path) : null,

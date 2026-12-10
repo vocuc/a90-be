@@ -197,6 +197,8 @@ class ContentJobService
             'label' => $cover['label'] ?? null,
             'subtitle' => isset($cover['subtitle']) ? str_replace('{n}', (string) $n, $cover['subtitle']) : null,
             'accent' => $cover['accent'] ?? null,
+            // Độ đậm khung chữ (%), bản chụp cũ không có = 100
+            'accent_opacity' => (int) ($cover['accent_opacity'] ?? 100),
             'background' => $background,
         ];
     }
