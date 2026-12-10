@@ -89,6 +89,8 @@ class CoverTemplateController extends Controller
             'label.max' => 'Nhãn tối đa '.CoverTemplate::LABEL_MAX.' ký tự.',
             'subtitle.max' => 'Dòng phụ tối đa '.CoverTemplate::SUBTITLE_MAX.' ký tự.',
             'accent.regex' => 'Màu dạng #RRGGBB.',
+            'text_color.regex' => 'Màu dạng #RRGGBB.',
+            'key_color.regex' => 'Màu dạng #RRGGBB.',
             'accent_opacity.between' => 'Độ đậm khung từ '.CoverTemplate::OPACITY_MIN.' đến 100%.',
         ];
     }

@@ -199,6 +199,9 @@ class ContentJobService
             'accent' => $cover['accent'] ?? null,
             // Độ đậm khung chữ (%), bản chụp cũ không có = 100
             'accent_opacity' => (int) ($cover['accent_opacity'] ?? 100),
+            // Màu chữ thường / màu nhấn cụm *...* (bố cục có khung), null = tự động
+            'text_color' => $cover['text_color'] ?? null,
+            'key_color' => $cover['key_color'] ?? null,
             'background' => $background,
         ];
     }

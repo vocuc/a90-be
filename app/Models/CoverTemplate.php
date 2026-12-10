@@ -21,7 +21,8 @@ class CoverTemplate extends Model
 
     /**
      * Bố cục: name, fields (ô chữ chủ shop điền), background (cần 1 ảnh nền riêng), accent (màu nhấn dùng để làm gì),
-     * default_accent, opacity (màu nhấn là KHUNG chữ: chỉnh được độ đậm accent_opacity).
+     * default_accent, opacity (màu nhấn là KHUNG chữ: chỉnh được độ đậm accent_opacity), key_color (có ô màu nhấn riêng
+     * cho cụm *...*; tạp chí thì accent đã là màu nhấn). Mọi bố cục có text_color = màu chữ thường (null = tự động).
      */
     public const LAYOUTS = [
         'ghep_4' => [
@@ -32,6 +33,7 @@ class CoverTemplate extends Model
             'accent' => 'Màu khung chữ (chữ tự đen / trắng theo độ sáng khung)',
             'default_accent' => '#FFFFFF',
             'opacity' => true,
+            'key_color' => true,
         ],
         'tap_chi' => [
             'name' => 'Tạp chí',
@@ -41,6 +43,7 @@ class CoverTemplate extends Model
             'accent' => 'Màu nhãn + cụm *...* trong hook',
             'default_accent' => '#FF5CA8',
             'opacity' => false,
+            'key_color' => false,
         ],
         'hook_anh_dau' => [
             'name' => 'Hook trên ảnh nền',
@@ -50,6 +53,7 @@ class CoverTemplate extends Model
             'accent' => 'Màu khung chữ (chữ tự đen / trắng theo độ sáng khung)',
             'default_accent' => '#FFFFFF',
             'opacity' => true,
+            'key_color' => true,
         ],
     ];
 
@@ -112,6 +116,9 @@ class CoverTemplate extends Model
             'subtitle' => ['sometimes', 'nullable', 'string', 'max:'.self::SUBTITLE_MAX],
             'accent' => ['sometimes', 'nullable', 'string', 'regex:/^#[0-9A-Fa-f]{6}$/'],
             'accent_opacity' => ['sometimes', 'nullable', 'integer', 'between:'.self::OPACITY_MIN.',100'],
+            // Màu chữ thường / màu nhấn cụm *...*, null = tự động
+            'text_color' => ['sometimes', 'nullable', 'string', 'regex:/^#[0-9A-Fa-f]{6}$/'],
+            'key_color' => ['sometimes', 'nullable', 'string', 'regex:/^#[0-9A-Fa-f]{6}$/'],
             // Ảnh nền CHỈ để xem trước (upload_path từ POST /social/cover-backgrounds), null = bỏ
             'background_path' => ['sometimes', 'nullable', 'string', 'max:255'],
             'sample_keys' => ['sometimes', 'nullable', 'array'],
@@ -129,6 +136,7 @@ class CoverTemplate extends Model
         $accent = array_key_exists('accent', $data) ? $data['accent'] : $current?->accent;
         // Ảnh xem trước: mọi bố cục (Ghép 4: shop tải 1 ảnh đã ghép sẵn, worker vẫn ghép 4 ảnh đầu của bài)
         $background = array_key_exists('background_path', $data) ? $data['background_path'] : $current?->background_path;
+        $color = fn (string $key) => ($c = array_key_exists($key, $data) ? $data[$key] : $current?->{$key}) ? strtoupper($c) : null;
 
         return [
             ...(isset($data['name']) ? ['name' => trim($data['name'])] : []),
@@ -140,6 +148,9 @@ class CoverTemplate extends Model
             // Bố cục không có khung chữ: luôn 100
             'accent_opacity' => (self::LAYOUTS[$layout]['opacity'] ?? false)
                 ? (int) ((array_key_exists('accent_opacity', $data) ? $data['accent_opacity'] : $current?->accent_opacity) ?? 100) : 100,
+            'text_color' => $color('text_color'),
+            // Tạp chí: màu nhấn là accent
+            'key_color' => (self::LAYOUTS[$layout]['key_color'] ?? false) ? $color('key_color') : null,
             ...(array_key_exists('sample_keys', $data)
                 ? ['sample_keys' => array_values(array_unique(array_intersect($data['sample_keys'] ?? [], array_keys(self::sampleOptions()))))]
                 : []),
@@ -157,6 +168,8 @@ class CoverTemplate extends Model
             'subtitle' => $this->subtitle,
             'accent' => $this->accent,
             'accent_opacity' => $this->accent_opacity ?? 100,
+            'text_color' => $this->text_color,
+            'key_color' => $this->key_color,
             'background' => $background,
         ];
     }
@@ -173,6 +186,8 @@ class CoverTemplate extends Model
             'subtitle' => $this->subtitle,
             'accent' => $this->accent,
             'accent_opacity' => $this->accent_opacity ?? 100,
+            'text_color' => $this->text_color,
+            'key_color' => $this->key_color,
             // Chỉ để xem trước, bài không dùng (snapshot() không chép)
             'background_path' => $this->background_path,
             'background_url' => $this->background_path ? app(\App\Services\MediaStorage::class)->url($this->background_path) : null,
