@@ -57,6 +57,12 @@ class CoverTemplate extends Model
         ],
     ];
 
+    /**
+     * Dạng bài lập kế hoạch BẮT BUỘC có mẫu bìa (người dùng chốt 2026-12-11): shop chưa có mẫu gắn dạng bài thì không lập
+     * kế hoạch, bài gửi lên thiếu cover_template_id bị từ chối.
+     */
+    public const PLAN_REQUIRED_SAMPLES = ['top_n', 'one_shoe_many_looks', 'shoe_by_style'];
+
     public const NAME_MAX = 60;
 
     public const LABEL_MAX = 30;
@@ -82,6 +88,24 @@ class CoverTemplate extends Model
     public function usableFor(?string $sampleKey): bool
     {
         return in_array($sampleKey ?? self::SAMPLE_PLAIN, $this->sample_keys ?? [], true);
+    }
+
+    /**
+     * Dạng bài (trong $sampleKeys) bắt buộc có mẫu bìa mà shop chưa có mẫu nào gắn -> [key => tên dạng bài].
+     *
+     * @param  string[]  $sampleKeys
+     * @return array<string, string>
+     */
+    public static function missingForPlan(int $userId, array $sampleKeys): array
+    {
+        $options = self::sampleOptions();
+        $need = array_values(array_intersect(self::PLAN_REQUIRED_SAMPLES, $sampleKeys, array_keys($options)));
+        if (! $need) {
+            return [];
+        }
+        $covered = self::query()->where('user_id', $userId)->pluck('sample_keys')->flatten()->unique()->all();
+
+        return array_intersect_key($options, array_flip(array_diff($need, $covered)));
     }
 
     public function needsBackground(): bool

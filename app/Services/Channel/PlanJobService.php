@@ -134,6 +134,12 @@ class PlanJobService
         if (! $channel->topics()->where('status', \App\Models\ChannelTopic::ACTIVE)->exists()) {
             throw new BusinessException('TOPICS_REQUIRED', 'Kênh chưa có chủ đề đang bật, vào tab Chủ đề để xây dựng chủ đề trước.', 409);
         }
+        // Dạng bài có bìa trong tuyến mà shop chưa có mẫu bìa: không lập kế hoạch (người dùng chốt 2026-12-11)
+        $noCover = \App\Models\CoverTemplate::missingForPlan($channel->user_id, $channel->approvedLineup()?->sampleKeys() ?? []);
+        if ($noCover) {
+            throw new BusinessException('COVER_TEMPLATES_REQUIRED', 'Shop chưa có mẫu bìa cho dạng bài: '.implode(', ', $noCover)
+                .'. Vào Công cụ > Mẫu bìa tạo mẫu (gắn các dạng bài này) rồi lập kế hoạch.', 409);
+        }
         if ($fill) {
             if (! in_array($fill->status, [ContentPlan::DRAFT, ContentPlan::APPROVED], true)) {
                 throw new BusinessException('PLAN_CLOSED', 'Chỉ bổ sung được kỳ chờ duyệt hoặc đã duyệt.', 409);

@@ -868,7 +868,8 @@ class ChannelPlanService
     }
 
     /**
-     * Mẫu bìa của bài (a90-fe note/mau-bia.txt mục 6): cover_template_id (không bắt buộc; không gửi = bìa như cũ), mẫu của
+     * Mẫu bìa của bài (a90-fe note/mau-bia.txt mục 6): cover_template_id (BẮT BUỘC với CoverTemplate::PLAN_REQUIRED_SAMPLES
+     * từ 2026-12-11; dạng khác không gửi = bìa như cũ), mẫu của
      * shop và gắn đúng dạng bài. $library (bài ảnh có sẵn): mẫu cần ảnh nền thì bắt buộc cover_image = ref 1 ảnh của kênh,
      * không trùng ảnh slide. Bài lô phối đồ: A51 tự chọn nền (ảnh lịch sử tạo ảnh của sản phẩm đầu), bỏ cover_image.
      * -> bản chụp mẫu (cột cover) | null.
@@ -878,6 +879,13 @@ class ChannelPlanService
     private function validateCover(Channel $channel, string $sampleKey, array $raw, array $slideOutputIds, bool $library, array &$errors): ?array
     {
         if (empty($raw['cover_template_id'])) {
+            // Dạng bài bắt buộc có mẫu bìa (2026-12-11): thiếu mẫu thì không tạo bài
+            if (in_array($sampleKey, CoverTemplate::PLAN_REQUIRED_SAMPLES, true)) {
+                $errors[] = CoverTemplate::missingForPlan($channel->user_id, [$sampleKey])
+                    ? "Shop chưa có mẫu bìa gắn dạng bài \"{$sampleKey}\": không tạo bài này, báo chủ shop vào Công cụ > Mẫu bìa tạo mẫu trước."
+                    : "Dạng bài \"{$sampleKey}\" bắt buộc có mẫu bìa: gửi cover_template_id (mẫu gắn dạng bài này).";
+            }
+
             return null;
         }
         $template = CoverTemplate::query()->where('user_id', $channel->user_id)->find((int) $raw['cover_template_id']);
