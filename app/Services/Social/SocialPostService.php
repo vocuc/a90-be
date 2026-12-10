@@ -250,8 +250,7 @@ class SocialPostService
         $upload = trim((string) ($build['cover']['upload_path'] ?? ''));
         if ($template?->needsBackground() && $upload !== '') {
             // Ảnh tải từ máy: chỉ nhận đường dẫn trong thư mục của chính shop, file phải còn trên disk
-            $dir = self::coverUploadDir($user).'/';
-            if (! str_starts_with($upload, $dir) || str_contains($upload, '..') || ! app(\App\Services\MediaStorage::class)->disk()->exists($upload)) {
+            if (! self::ownsCoverUpload($user, $upload)) {
                 $errors['cover.upload_path'] = 'Ảnh nền tải lên không hợp lệ, tải lại.';
             } else {
                 $background = ['path' => $upload];
@@ -289,6 +288,13 @@ class SocialPostService
     public static function coverUploadDir(User $user): string
     {
         return 'cover-uploads/'.$user->id;
+    }
+
+    /** Đường dẫn ảnh tải lên nằm trong thư mục của chính shop và còn trên disk. */
+    public static function ownsCoverUpload(User $user, string $path): bool
+    {
+        return str_starts_with($path, self::coverUploadDir($user).'/') && ! str_contains($path, '..')
+            && app(\App\Services\MediaStorage::class)->disk()->exists($path);
     }
 
     public function contentBuilt(SocialPost $post): void

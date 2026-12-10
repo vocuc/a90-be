@@ -105,6 +105,8 @@ class CoverTemplate extends Model
             'label' => ['sometimes', 'nullable', 'string', 'max:'.self::LABEL_MAX],
             'subtitle' => ['sometimes', 'nullable', 'string', 'max:'.self::SUBTITLE_MAX],
             'accent' => ['sometimes', 'nullable', 'string', 'regex:/^#[0-9A-Fa-f]{6}$/'],
+            // Ảnh nền CHỈ để xem trước (upload_path từ POST /social/cover-backgrounds), null = bỏ
+            'background_path' => ['sometimes', 'nullable', 'string', 'max:255'],
             'sample_keys' => ['sometimes', 'nullable', 'array'],
             'sample_keys.*' => ['string', Rule::in(array_keys(self::sampleOptions()))],
         ];
@@ -118,6 +120,8 @@ class CoverTemplate extends Model
         $text = fn (string $key) => in_array($key, $fields, true)
             ? (trim((string) (array_key_exists($key, $data) ? $data[$key] : $current?->{$key})) ?: null) : null;
         $accent = array_key_exists('accent', $data) ? $data['accent'] : $current?->accent;
+        $background = (self::LAYOUTS[$layout]['background'] ?? false)
+            ? (array_key_exists('background_path', $data) ? $data['background_path'] : $current?->background_path) : null;
 
         return [
             ...(isset($data['name']) ? ['name' => trim($data['name'])] : []),
@@ -125,6 +129,7 @@ class CoverTemplate extends Model
             'label' => $text('label'),
             'subtitle' => $text('subtitle'),
             'accent' => strtoupper($accent ?: self::LAYOUTS[$layout]['default_accent']),
+            'background_path' => $background ?: null,
             ...(array_key_exists('sample_keys', $data)
                 ? ['sample_keys' => array_values(array_unique(array_intersect($data['sample_keys'] ?? [], array_keys(self::sampleOptions()))))]
                 : []),
@@ -156,6 +161,9 @@ class CoverTemplate extends Model
             'label' => $this->label,
             'subtitle' => $this->subtitle,
             'accent' => $this->accent,
+            // Chỉ để xem trước, bài không dùng (snapshot() không chép)
+            'background_path' => $this->background_path,
+            'background_url' => $this->background_path ? app(\App\Services\MediaStorage::class)->url($this->background_path) : null,
             'sample_keys' => $this->sample_keys ?? [],
             'updated_at' => $this->updated_at,
         ];

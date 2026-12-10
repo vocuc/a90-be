@@ -959,6 +959,39 @@ class SocialPostTest extends TestCase
         $this->assertNotEmpty($bg);
     }
 
+    public function test_cover_template_preview_background_is_not_used_by_posts(): void
+    {
+        $user = $this->creator();
+        $other = $this->creator();
+        $upload = fn (User $u) => $this->actingAs($u)->post('/api/v1/social/cover-backgrounds', ['image' => UploadedFile::fake()->image('n.jpg', 60, 90)],
+            ['Accept' => 'application/json'])->assertCreated()->json('data.upload_path');
+        $path = $upload($user);
+        $otherPath = $upload($other);
+        $tpl = $this->coverTemplate($user);
+
+        $this->actingAs($user)->putJson("/api/v1/creator/cover-templates/{$tpl['id']}", ['background_path' => $otherPath])
+            ->assertStatus(422)->assertJsonValidationErrors('background_path');
+        $this->actingAs($user)->putJson("/api/v1/creator/cover-templates/{$tpl['id']}", ['background_path' => $path])
+            ->assertOk()->assertJsonPath('data.background_path', $path);
+        $this->assertNotEmpty($this->actingAs($user)->getJson('/api/v1/creator/cover-templates')->json('data.templates.0.background_url'));
+        // Sửa chữ không gửi background_path: giữ ảnh
+        $this->actingAs($user)->putJson("/api/v1/creator/cover-templates/{$tpl['id']}", ['label' => 'MỚI'])->assertJsonPath('data.background_path', $path);
+
+        // Ảnh của mẫu chỉ để xem trước: bài vẫn bắt chọn nền riêng, bản chụp không chép ảnh mẫu
+        $this->fromImages($user, [$this->completedImage($user)], ['hook' => 'Hook', 'cover' => ['template_id' => $tpl['id']]])
+            ->assertStatus(422)->assertJsonValidationErrors('cover.output_id');
+        $bg = $this->completedImage($user);
+        $id = $this->fromImages($user, [$this->completedImage($user)], ['hook' => 'Hook', 'cover' => ['template_id' => $tpl['id'], ...$bg]])
+            ->assertCreated()->json('data.id');
+        $this->assertSame($bg['output_id'], SocialPost::query()->findOrFail($id)->cover['background']['output_id']);
+
+        // Đổi sang bố cục không cần nền: bỏ ảnh; gửi null: bỏ ảnh
+        $this->actingAs($user)->putJson("/api/v1/creator/cover-templates/{$tpl['id']}", ['layout' => 'ghep_4'])->assertJsonPath('data.background_path', null);
+        $this->actingAs($user)->putJson("/api/v1/creator/cover-templates/{$tpl['id']}", ['layout' => 'tap_chi', 'background_path' => $path])
+            ->assertJsonPath('data.background_path', $path);
+        $this->actingAs($user)->putJson("/api/v1/creator/cover-templates/{$tpl['id']}", ['background_path' => null])->assertJsonPath('data.background_path', null);
+    }
+
     public function test_manual_post_with_cover_then_ai_writes_content(): void
     {
         $user = $this->creator();

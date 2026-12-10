@@ -50,6 +50,7 @@ class CoverTemplateController extends Controller
     public function store(Request $request): JsonResponse
     {
         $data = $request->validate(CoverTemplate::rules(), $this->messages());
+        $this->checkBackground($request, $data);
         $template = $request->user()->coverTemplates()->create(CoverTemplate::clean($data));
 
         return response()->json(['data' => $template->toApi()], 201);
@@ -59,6 +60,7 @@ class CoverTemplateController extends Controller
     {
         $model = $request->user()->coverTemplates()->findOrFail($template);
         $data = $request->validate(CoverTemplate::rules(partial: true), $this->messages());
+        $this->checkBackground($request, $data);
         $model->update(CoverTemplate::clean($data, $model));
 
         return response()->json(['data' => $model->refresh()->toApi()]);
@@ -70,6 +72,15 @@ class CoverTemplateController extends Controller
         $request->user()->coverTemplates()->findOrFail($template)->delete();
 
         return response()->noContent();
+    }
+
+    /** Ảnh nền xem trước: chỉ nhận ảnh tải lên trong thư mục của chính shop. */
+    private function checkBackground(Request $request, array $data): void
+    {
+        $path = $data['background_path'] ?? null;
+        if ($path !== null && ! SocialPostService::ownsCoverUpload($request->user(), $path)) {
+            throw \Illuminate\Validation\ValidationException::withMessages(['background_path' => 'Ảnh nền không hợp lệ, tải lại.']);
+        }
     }
 
     private function messages(): array
