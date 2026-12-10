@@ -10,6 +10,7 @@ use App\Models\ChannelLineup;
 use App\Models\ChannelTopic;
 use App\Models\ContentPlan;
 use App\Models\ContentPlanItem;
+use App\Models\CoverTemplate;
 use App\Models\Generation;
 use App\Models\GenerationOutput;
 use App\Models\Hashtag;
@@ -142,6 +143,10 @@ class ChannelPlanService
             // Chủ đề đang bật của kênh {name, note} + số bài / lần dùng gần nhất theo loại bài (chủ đề tuỳ chọn: bài không gửi chủ đề = không chủ đề, 2026-11-24)
             'topics' => $this->topics->listFor($channel, true),
             'topic_repeat_days' => ChannelTopic::REPEAT_DAYS,
+            // Mẫu bìa của shop (a90-fe note/mau-bia.txt): lệnh TỰ CHỌN mẫu hợp hook cho bài có dạng nằm trong sample_keys
+            // (cover_template_id; mẫu needs_background + bài ảnh có sẵn: gửi thêm cover_image)
+            'cover_templates' => CoverTemplate::query()->where('user_id', $channel->user_id)->orderBy('id')->get()
+                ->map(fn (CoverTemplate $t) => $t->toApi())->filter(fn ($t) => $t['sample_keys'])->values()->all(),
             'video_templates' => VideoTemplate::query()->where('user_id', $channel->user_id)->usable()->orderBy('name')
                 ->get(['id', 'name', 'image_count']),
             'recent_posts' => $this->recentPosts($channel),
@@ -694,6 +699,7 @@ class ChannelPlanService
                 'outfit' => null,
                 'product_batch' => $productBatch,
                 'text_template_id' => null,
+                'cover' => null,
                 ...$this->caption($channel, $raw),
                 '_signature' => $signature,
                 '_topic' => $topic,
@@ -704,6 +710,7 @@ class ChannelPlanService
         // Bài viết mẫu lấy ảnh bằng LÔ PHỐI ĐỒ mới (vd lookbook): không chọn ảnh có sẵn, chỉ ghi số ảnh + sản phẩm
         if (($sample['image_source'] ?? PostSamples::SOURCE_LIBRARY) === PostSamples::SOURCE_OUTFIT_BATCH) {
             $outfit = $this->validateOutfit($channel, $sample, $raw, $format, $errors);
+            $cover = $this->validateCover($channel, $sampleKey, $raw, [], false, $errors);
             if (($sample['cover_collage'] ?? false) && ! ContentJobService::hasWorker($channel->user_id)) {
                 $errors[] = 'Shop chưa được gắn worker dựng nội dung (content-worker), không dựng được bìa bài này.';
             }
@@ -724,6 +731,7 @@ class ChannelPlanService
                 'outfit' => $outfit,
                 'product_batch' => null,
                 'text_template_id' => null, // bỏ template chữ 2026-12-03: worker in theo kiểu cố định của dạng bài
+                'cover' => $cover,
                 ...$this->caption($channel, $raw),
                 '_signature' => $signature,
                 '_topic' => $topic,
@@ -829,6 +837,9 @@ class ChannelPlanService
             $errors[] = 'Shop chưa được gắn worker dựng nội dung (content-worker), không dựng được bài ảnh có chữ.';
         }
 
+        $cover = $format === ContentPlanItem::FORMAT_PHOTO
+            ? $this->validateCover($channel, $sampleKey, $raw, array_column($parsed, 'output_id'), true, $errors) : null;
+
         // Không trùng y hệt (cùng bộ ảnh + bài viết mẫu + hook)
         $signature = self::signature($sampleKey, $hook, array_column($parsed, 'output_id'));
         if (in_array($signature, $signatures, true)) {
@@ -848,11 +859,66 @@ class ChannelPlanService
             'outfit' => null,
             'product_batch' => null,
             'text_template_id' => null, // bỏ template chữ 2026-12-03: worker in theo kiểu cố định của dạng bài
+            'cover' => $cover,
             ...$this->caption($channel, $raw),
             '_signature' => $signature,
             '_topic' => $topic,
             '_product' => self::singleProduct($groupKeys),
         ], []];
+    }
+
+    /**
+     * Mẫu bìa của bài (a90-fe note/mau-bia.txt mục 6): cover_template_id (không bắt buộc; không gửi = bìa như cũ), mẫu của
+     * shop và gắn đúng dạng bài. $library (bài ảnh có sẵn): mẫu cần ảnh nền thì bắt buộc cover_image = ref 1 ảnh của kênh,
+     * không trùng ảnh slide. Bài lô phối đồ: A51 tự chọn nền (ảnh lịch sử tạo ảnh của sản phẩm đầu), bỏ cover_image.
+     * -> bản chụp mẫu (cột cover) | null.
+     *
+     * @param  int[]  $slideOutputIds
+     */
+    private function validateCover(Channel $channel, string $sampleKey, array $raw, array $slideOutputIds, bool $library, array &$errors): ?array
+    {
+        if (empty($raw['cover_template_id'])) {
+            return null;
+        }
+        $template = CoverTemplate::query()->where('user_id', $channel->user_id)->find((int) $raw['cover_template_id']);
+        if (! $template) {
+            $errors[] = 'cover_template_id không phải mẫu bìa của shop.';
+
+            return null;
+        }
+        if (! $template->usableFor($sampleKey)) {
+            $errors[] = "Mẫu bìa \"{$template->name}\" chưa gắn dạng bài \"{$sampleKey}\".";
+
+            return null;
+        }
+        if (! ContentJobService::hasWorker($channel->user_id)) {
+            $errors[] = 'Shop chưa được gắn worker dựng nội dung (content-worker), không dựng được bìa theo mẫu.';
+
+            return null;
+        }
+        if (! $library || ! $template->needsBackground()) {
+            return $template->snapshot();
+        }
+        if (! preg_match('/^g(\d+)-o(\d+)$/', (string) ($raw['cover_image'] ?? ''), $m)) {
+            $errors[] = "Mẫu bìa \"{$template->name}\" cần ảnh nền: cover_image = ref g{generation_id}-o{output_id} (1 ảnh của kênh, khác ảnh trong bài).";
+
+            return null;
+        }
+        $ref = ['generation_id' => (int) $m[1], 'output_id' => (int) $m[2]];
+        $output = GenerationOutput::query()->usable()->with('generation')->find($ref['output_id']);
+        if (! $output || $output->generation_id !== $ref['generation_id'] || $output->generation->user_id !== $channel->user_id
+            || (int) $output->generation->channel_id !== $channel->id) {
+            $errors[] = 'cover_image không tồn tại / đã tắt / không thuộc kênh này.';
+
+            return null;
+        }
+        if (in_array($ref['output_id'], $slideOutputIds, true)) {
+            $errors[] = 'cover_image phải là ảnh riêng, không trùng ảnh trong bài.';
+
+            return null;
+        }
+
+        return $template->snapshot($ref);
     }
 
     /** Sản phẩm chính của bài ảnh / video: mọi ảnh cùng 1 sản phẩm -> id sản phẩm, còn lại (Top N, ảnh creative) null. */
@@ -1205,6 +1271,7 @@ class ChannelPlanService
             'plan_item_id' => $item->id,
             'sample_key' => $item->sample_key,
             'hook' => $item->hook,
+            'cover' => $item->cover,
             'topic_id' => $item->topic_id,
             'source' => SocialPost::SOURCE_PLAN,
             'type' => $item->format === ContentPlanItem::FORMAT_VIDEO ? SocialPost::TYPE_VIDEO : SocialPost::TYPE_PHOTO,
@@ -1574,6 +1641,9 @@ class ChannelPlanService
             'outfit' => $item->outfit,
             'product_batch' => $item->product_batch,
             'text_template_id' => $item->text_template_id,
+            'cover_template_id' => $item->cover['template_id'] ?? null,
+            'cover_image' => isset($item->cover['background']['output_id'])
+                ? self::ref($item->cover['background']['generation_id'], $item->cover['background']['output_id']) : null,
             'video_template_id' => $item->video_template_id,
             'title' => $item->title,
             'content' => $item->content,
@@ -1788,6 +1858,7 @@ class ChannelPlanService
             $post->fill([
                 'sample_key' => $data['sample_key'],
                 'hook' => $data['hook'],
+                'cover' => $data['cover'],
                 'topic_id' => $topicId,
                 ...($post->isVideo() ? VideoPostService::templateSnapshot($template) : []),
                 'title' => $data['title'],
@@ -1814,6 +1885,7 @@ class ChannelPlanService
                     'product_batch' => $data['product_batch'] ? json_encode($data['product_batch']) : null,
                     'sample_key' => $data['sample_key'], 'hook' => $data['hook'], 'topic_id' => $topicId, 'images' => json_encode($data['images']),
                     'text_template_id' => $data['text_template_id'],
+                    'cover' => $data['cover'] ? json_encode($data['cover']) : null,
                     'title' => $data['title'], 'content' => $data['content'], 'hashtags' => json_encode($data['hashtags']),
                 ]);
             }

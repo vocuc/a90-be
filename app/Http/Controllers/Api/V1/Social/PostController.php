@@ -81,9 +81,20 @@ class PostController extends Controller
             'image_batch_id' => ['nullable', 'integer', Rule::exists('image_batches', 'id')->where('user_id', $request->user()->id)],
             'idempotency_key' => ['required', 'string', 'max:80'],
             'ai_content' => ['nullable', 'boolean'],
+            // Bài dựng theo dạng bài + mẫu bìa (a90-fe note/mau-bia.txt): gửi cover thì bắt buộc hook; sample_key null =
+            // "Ảnh thường"; images.*.text = chữ in lên từng ảnh (không bắt buộc)
+            'sample_key' => ['nullable', 'string'],
+            'hook' => ['nullable', 'string', 'max:200'],
+            'images.*.text' => ['nullable', 'string', 'max:150'],
+            'cover' => ['nullable', 'array'],
+            'cover.template_id' => ['required_with:cover', 'integer'],
+            'cover.generation_id' => ['nullable', 'integer'],
+            'cover.output_id' => ['nullable', 'integer'],
             ...self::contentRules(),
         ], [
             'images.max' => 'Tối đa '.SocialPost::MAX_IMAGES.' ảnh mỗi bài.',
+            'images.*.text.max' => 'Chữ trên ảnh tối đa 150 ký tự.',
+            'hook.max' => 'Hook tối đa 200 ký tự.',
             'images.*.output_id.distinct' => 'Ảnh bị chọn trùng.',
             'image_batch_id.exists' => 'Lô ảnh không tồn tại.',
             'channel_id.required' => 'Chọn kênh.',
@@ -92,8 +103,15 @@ class PostController extends Controller
 
         // Bài theo kênh (note/bai-dang-theo-kenh.txt ở repo frontend): ảnh / lô phải của kênh, bài giao worker của kênh
         $channel = app(\App\Services\Social\VideoPostService::class)->findChannel($request->user(), (int) $data['channel_id']);
+        $images = array_values($data['images']);
+        $build = isset($data['cover']) ? [
+            'sample_key' => $data['sample_key'] ?? null,
+            'hook' => $data['hook'] ?? null,
+            'texts' => array_map(fn ($img) => $img['text'] ?? null, $images),
+            'cover' => $data['cover'],
+        ] : null;
         $post = $this->posts->createFromImages(
-            $request->user(), $channel, array_values($data['images']), $data['idempotency_key'], $data, $data['image_batch_id'] ?? null, (bool) ($data['ai_content'] ?? false),
+            $request->user(), $channel, $images, $data['idempotency_key'], $data, $data['image_batch_id'] ?? null, (bool) ($data['ai_content'] ?? false), $build,
         );
 
         return $this->resource($post)->response()->setStatusCode(201);

@@ -75,6 +75,8 @@ class SocialPost extends Model
             'hashtags' => 'array',
             'platforms' => 'array',
             'last_error' => 'array',
+            // Bản chụp mẫu bìa (a90-fe note/mau-bia.txt): { template_id, name, layout, label, subtitle, accent, background: { generation_id, output_id } | null }
+            'cover' => 'array',
             'published_at' => 'datetime',
             'scheduled_at' => 'datetime',
         ];

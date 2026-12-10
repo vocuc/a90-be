@@ -824,4 +824,156 @@ class SocialPostTest extends TestCase
             ->assertStatus(422)->assertJsonValidationErrors('batch_ids');
         $this->assertSame(0, SocialPost::query()->count());
     }
+
+    // ---- Mẫu bìa + bài tạo tay theo dạng bài (a90-fe note/mau-bia.txt) ----
+
+    private function coverTemplate(User $user, array $extra = []): array
+    {
+        return $this->actingAs($user)->postJson('/api/v1/creator/cover-templates', array_merge([
+            'name' => 'Tạp chí hồng', 'layout' => 'tap_chi', 'label' => 'TOP TUẦN NÀY', 'subtitle' => '{n} mẫu • kéo sang xem →',
+            'accent' => '#ff5ca8', 'sample_keys' => ['anh_thuong', 'top_n'],
+        ], $extra))->assertCreated()->json('data');
+    }
+
+    /** Content-worker gắn với shop: [worker, token]. */
+    private function contentWorker(User $user): array
+    {
+        $pair = Worker::register('dung-'.Str::random(4), Worker::TYPE_CONTENT);
+        $pair[0]->users()->attach($user->id);
+
+        return $pair;
+    }
+
+    public function test_cover_templates_crud(): void
+    {
+        $user = $this->creator();
+        $tpl = $this->coverTemplate($user);
+        $this->assertSame('#FF5CA8', $tpl['accent']);
+        $this->assertTrue($tpl['needs_background']);
+        $this->assertSame(['anh_thuong', 'top_n'], $tpl['sample_keys']);
+
+        // Bố cục không có ô nhãn / dòng phụ: bỏ; màu trống = màu mặc định của bố cục
+        $grid = $this->coverTemplate($user, ['name' => 'Ghép', 'layout' => 'ghep_4', 'accent' => null]);
+        $this->assertNull($grid['label']);
+        $this->assertNull($grid['subtitle']);
+        $this->assertSame('#FFFFFF', $grid['accent']);
+        $this->assertFalse($grid['needs_background']);
+
+        $this->actingAs($user)->postJson('/api/v1/creator/cover-templates', ['name' => 'X', 'layout' => 'khong_co'])
+            ->assertStatus(422)->assertJsonValidationErrors('layout');
+        $this->actingAs($user)->postJson('/api/v1/creator/cover-templates', ['name' => 'X', 'layout' => 'tap_chi', 'sample_keys' => ['lookbook']])
+            ->assertStatus(422)->assertJsonValidationErrors('sample_keys.0');
+
+        $this->actingAs($user)->putJson("/api/v1/creator/cover-templates/{$tpl['id']}", ['label' => 'MỚI VỀ', 'sample_keys' => ['top_n']])
+            ->assertOk()->assertJsonPath('data.label', 'MỚI VỀ')->assertJsonPath('data.subtitle', '{n} mẫu • kéo sang xem →')
+            ->assertJsonPath('data.sample_keys', ['top_n']);
+
+        $index = $this->actingAs($user)->getJson('/api/v1/creator/cover-templates')->assertOk()->json('data');
+        $this->assertCount(2, $index['templates']);
+        $this->assertSame(['anh_thuong', 'top_n'], array_column($index['post_types'], 'key'));
+        $this->assertSame('#{k} ', $index['post_types'][1]['text_prefix']);
+
+        // Mẫu shop khác: không thấy
+        $this->actingAs($this->creator())->putJson("/api/v1/creator/cover-templates/{$tpl['id']}", ['label' => 'x'])->assertNotFound();
+        $this->actingAs($user)->deleteJson("/api/v1/creator/cover-templates/{$tpl['id']}")->assertNoContent();
+        $this->assertCount(1, $this->actingAs($user)->getJson('/api/v1/creator/cover-templates')->json('data.templates'));
+    }
+
+    public function test_manual_post_with_cover_is_built_by_content_worker(): void
+    {
+        $user = $this->creator();
+        [, $contentToken] = $this->contentWorker($user);
+        $tpl = $this->coverTemplate($user);
+        $a = $this->completedImage($user);
+        $b = $this->completedImage($user);
+        $bg = $this->completedImage($user);
+
+        $id = $this->fromImages($user, [$a, [...$b, 'text' => 'Đi làm cả ngày']], [
+            'hook' => 'Đi làm mang *giày gì*?',
+            'cover' => ['template_id' => $tpl['id'], ...$bg],
+        ])->assertCreated()->assertJsonPath('data.status', 'generating')->json('data.id');
+        $post = SocialPost::query()->findOrFail($id);
+        $this->assertNull($post->sample_key, 'Ảnh thường');
+        $this->assertSame('Đi làm mang *giày gì*?', $post->hook);
+        $this->assertSame('tap_chi', $post->cover['layout']);
+        $this->assertSame($bg['output_id'], $post->cover['background']['output_id']);
+        $this->assertSame([null, 'Đi làm cả ngày'], $post->images()->orderBy('position')->pluck('overlay_text')->all());
+
+        // Sửa mẫu sau khi tạo: bài giữ bản chụp
+        $this->actingAs($user)->putJson("/api/v1/creator/cover-templates/{$tpl['id']}", ['label' => 'ĐỔI'])->assertOk();
+
+        $job = $this->withToken($contentToken)->getJson('/api/v1/worker-jobs')->assertOk()
+            ->assertJsonPath('data.request.post_id', $id)
+            ->assertJsonPath('data.request.cover_collage', false)
+            ->assertJsonPath('data.request.cover.layout', 'tap_chi')
+            ->assertJsonPath('data.request.cover.label', 'TOP TUẦN NÀY')
+            ->assertJsonPath('data.request.cover.subtitle', '2 mẫu • kéo sang xem →')
+            ->assertJsonPath('data.request.cover.accent', '#FF5CA8')
+            ->assertJsonPath('data.request.images.1.text', 'Đi làm cả ngày')
+            ->json('data');
+        $this->assertNotEmpty($job['request']['cover']['background']);
+        $this->assertCount(2, $job['request']['images']);
+
+        // Gửi lại số slide + 1 (bìa ở đầu)
+        $files = fn (int $n) => array_map(fn ($i) => UploadedFile::fake()->image("c{$i}.jpg", 32, 32), range(1, $n));
+        $this->withToken($contentToken)->post("/api/v1/worker-jobs/{$job['id']}", ['status' => 'completed', 'files' => $files(2)],
+            ['Accept' => 'application/json'])->assertStatus(422)->assertJsonPath('code', 'CONTENT_FILES_COUNT');
+        $this->withToken($contentToken)->post("/api/v1/worker-jobs/{$job['id']}", ['status' => 'completed', 'files' => $files(3)],
+            ['Accept' => 'application/json'])->assertOk();
+
+        $post->refresh();
+        $this->assertSame(SocialPostStatus::PendingReview, $post->status, 'Bài chưa chọn nền tảng: dựng xong -> chờ gửi');
+        $this->assertNotSame('', $post->title, 'Tiêu đề mặc định');
+        $images = $post->images()->orderBy('position')->get();
+        $this->assertCount(3, $images);
+        $this->assertTrue((bool) $images[0]->added_by_worker, 'Bìa ở đầu');
+        $this->assertSame(3, $images->whereNotNull('overlay_path')->count());
+    }
+
+    public function test_manual_post_with_cover_then_ai_writes_content(): void
+    {
+        $user = $this->creator();
+        [, $contentToken] = $this->contentWorker($user);
+        $tpl = $this->coverTemplate($user, ['layout' => 'ghep_4']);
+        $id = $this->fromImages($user, [$this->completedImage($user)], [
+            'hook' => 'Giày đi Tết', 'cover' => ['template_id' => $tpl['id']], 'ai_content' => true,
+        ])->assertCreated()->json('data.id');
+        $this->assertSame([], $this->aiCalls, 'AI viết sau khi dựng xong');
+
+        $job = $this->withToken($contentToken)->getJson('/api/v1/worker-jobs')->assertOk()
+            ->assertJsonPath('data.request.cover.layout', 'ghep_4')->assertJsonPath('data.request.cover.background', null)->json('data');
+        $this->withToken($contentToken)->post("/api/v1/worker-jobs/{$job['id']}", ['status' => 'completed',
+            'files' => [UploadedFile::fake()->image('a.jpg', 32, 32), UploadedFile::fake()->image('b.jpg', 32, 32)]],
+            ['Accept' => 'application/json'])->assertOk();
+
+        $this->assertCount(1, $this->aiCalls);
+        $post = SocialPost::query()->findOrFail($id);
+        $this->assertSame(SocialPostStatus::PendingReview, $post->status);
+        $this->assertSame('Lột xác ảnh sản phẩm', $post->title);
+    }
+
+    public function test_manual_post_with_cover_validates(): void
+    {
+        $user = $this->creator();
+        $this->contentWorker($user);
+        $tpl = $this->coverTemplate($user, ['sample_keys' => ['top_n']]);
+        $a = $this->completedImage($user);
+        $bg = $this->completedImage($user);
+        $cover = ['template_id' => $tpl['id'], ...$bg];
+
+        $this->fromImages($user, [$a], ['cover' => $cover])->assertStatus(422)->assertJsonValidationErrors('hook');
+        $this->fromImages($user, [$a], ['hook' => 'H', 'cover' => $cover])
+            ->assertStatus(422)->assertJsonValidationErrors('cover.template_id'); // mẫu chưa gắn "Ảnh thường"
+        $this->fromImages($user, [$a], ['hook' => 'H', 'sample_key' => 'top_n', 'cover' => $cover])
+            ->assertStatus(422)->assertJsonValidationErrors('images'); // Top N cần 7 - 9 ảnh
+        $this->fromImages($user, [$a], ['hook' => 'H', 'sample_key' => 'lookbook', 'cover' => $cover])
+            ->assertStatus(422)->assertJsonValidationErrors('sample_key');
+
+        $this->actingAs($user)->putJson("/api/v1/creator/cover-templates/{$tpl['id']}", ['sample_keys' => ['anh_thuong']])->assertOk();
+        $this->fromImages($user, [$a], ['hook' => 'H', 'cover' => ['template_id' => $tpl['id']]])
+            ->assertStatus(422)->assertJsonValidationErrors('cover.output_id'); // tạp chí cần ảnh nền
+        $this->fromImages($user, [$a], ['hook' => 'H', 'cover' => ['template_id' => $tpl['id'], ...$a]])
+            ->assertStatus(422)->assertJsonValidationErrors('cover.output_id'); // nền trùng ảnh slide
+        $this->assertSame(0, SocialPost::query()->count());
+    }
 }

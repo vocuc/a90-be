@@ -1,0 +1,163 @@
+<?php
+
+namespace App\Models;
+
+use App\Support\PostSamples;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Validation\Rule;
+
+/**
+ * Mẫu bìa của shop, dùng chung mọi kênh (a90-fe note/mau-bia.txt, người dùng chốt 2026-12-10).
+ *
+ * layout = BỐ CỤC, code vẽ ở content-worker (FlowKit content-worker/dang/bia.py); chủ shop chọn bố cục rồi điền các
+ * ô bố cục đó có (label, subtitle) + màu nhấn. sample_keys = dạng bài được dùng mẫu; rỗng = chưa dùng được ở đâu.
+ * Bài đăng / bài kế hoạch lưu bản chụp (snapshot()), sửa / xoá mẫu bài đã tạo không đổi.
+ */
+class CoverTemplate extends Model
+{
+    /** Bài thủ công "Ảnh thường": không phải bài viết mẫu (social_posts.sample_key = null) nhưng vẫn gắn mẫu bìa được. */
+    public const SAMPLE_PLAIN = 'anh_thuong';
+
+    /**
+     * Bố cục: name, fields (ô chữ chủ shop điền), background (cần 1 ảnh nền riêng), accent (màu nhấn dùng để làm gì),
+     * default_accent.
+     */
+    public const LAYOUTS = [
+        'ghep_4' => [
+            'name' => 'Ghép 4 ảnh',
+            'description' => 'Ghép 4 ảnh đầu của bài (2x2), hook ở giữa trong khung kiểu TikTok.',
+            'fields' => [],
+            'background' => false,
+            'accent' => 'Màu khung chữ (chữ tự đen / trắng theo độ sáng khung)',
+            'default_accent' => '#FFFFFF',
+        ],
+        'tap_chi' => [
+            'name' => 'Tạp chí',
+            'description' => 'Ảnh nền + lớp tối phía trên, nhãn nhỏ, hook chữ có chân to căn trái, dòng phụ.',
+            'fields' => ['label', 'subtitle'],
+            'background' => true,
+            'accent' => 'Màu nhãn + cụm *...* trong hook',
+            'default_accent' => '#FF5CA8',
+        ],
+        'hook_anh_dau' => [
+            'name' => 'Hook trên ảnh nền',
+            'description' => 'Hook ở giữa 1 ảnh nền, trong khung kiểu TikTok.',
+            'fields' => [],
+            'background' => true,
+            'accent' => 'Màu khung chữ (chữ tự đen / trắng theo độ sáng khung)',
+            'default_accent' => '#FFFFFF',
+        ],
+    ];
+
+    public const NAME_MAX = 60;
+
+    public const LABEL_MAX = 30;
+
+    public const SUBTITLE_MAX = 60;
+
+    protected $guarded = ['id'];
+
+    protected function casts(): array
+    {
+        return ['sample_keys' => 'array'];
+    }
+
+    /** Mẫu dùng được cho dạng bài $sampleKey (null = Ảnh thường). */
+    public function scopeForSample(Builder $query, ?string $sampleKey): Builder
+    {
+        return $query->whereJsonContains('sample_keys', $sampleKey ?? self::SAMPLE_PLAIN);
+    }
+
+    public function usableFor(?string $sampleKey): bool
+    {
+        return in_array($sampleKey ?? self::SAMPLE_PLAIN, $this->sample_keys ?? [], true);
+    }
+
+    public function needsBackground(): bool
+    {
+        return self::LAYOUTS[$this->layout]['background'] ?? false;
+    }
+
+    /**
+     * Dạng bài gắn được mẫu bìa: Ảnh thường + bài viết mẫu ĐÃ BẬT có bìa do content-worker dựng (Top N, Outfit - theo
+     * sản phẩm, Chọn giày theo Gu). Lookbook (worker phối đồ in hook lên bìa), Unbox / video (không hook) thì không.
+     *
+     * @return array<string, string> key => tên
+     */
+    public static function sampleOptions(): array
+    {
+        $samples = collect(PostSamples::enabled())
+            ->filter(fn ($s) => in_array($s['key'], ['top_n', 'one_shoe_many_looks', 'shoe_by_style'], true))
+            ->map(fn ($s) => $s['name']);
+
+        return [self::SAMPLE_PLAIN => 'Ảnh thường', ...$samples->all()];
+    }
+
+    /** Luật kiểm tra body tạo / sửa mẫu. */
+    public static function rules(bool $partial = false): array
+    {
+        $req = $partial ? ['sometimes', 'required'] : ['required'];
+
+        return [
+            'name' => [...$req, 'string', 'max:'.self::NAME_MAX],
+            'layout' => [...$req, 'string', Rule::in(array_keys(self::LAYOUTS))],
+            'label' => ['sometimes', 'nullable', 'string', 'max:'.self::LABEL_MAX],
+            'subtitle' => ['sometimes', 'nullable', 'string', 'max:'.self::SUBTITLE_MAX],
+            'accent' => ['sometimes', 'nullable', 'string', 'regex:/^#[0-9A-Fa-f]{6}$/'],
+            'sample_keys' => ['sometimes', 'nullable', 'array'],
+            'sample_keys.*' => ['string', Rule::in(array_keys(self::sampleOptions()))],
+        ];
+    }
+
+    /** Dữ liệu chủ shop gửi -> cột (ô bố cục không có thì null, màu trống = màu mặc định của bố cục). */
+    public static function clean(array $data, ?self $current = null): array
+    {
+        $layout = $data['layout'] ?? $current?->layout;
+        $fields = self::LAYOUTS[$layout]['fields'] ?? [];
+        $text = fn (string $key) => in_array($key, $fields, true)
+            ? (trim((string) (array_key_exists($key, $data) ? $data[$key] : $current?->{$key})) ?: null) : null;
+        $accent = array_key_exists('accent', $data) ? $data['accent'] : $current?->accent;
+
+        return [
+            ...(isset($data['name']) ? ['name' => trim($data['name'])] : []),
+            'layout' => $layout,
+            'label' => $text('label'),
+            'subtitle' => $text('subtitle'),
+            'accent' => strtoupper($accent ?: self::LAYOUTS[$layout]['default_accent']),
+            ...(array_key_exists('sample_keys', $data)
+                ? ['sample_keys' => array_values(array_unique(array_intersect($data['sample_keys'] ?? [], array_keys(self::sampleOptions()))))]
+                : []),
+        ];
+    }
+
+    /** Bản chụp lưu vào bài (social_posts.cover / content_plan_items.cover). */
+    public function snapshot(?array $background = null): array
+    {
+        return [
+            'template_id' => $this->id,
+            'name' => $this->name,
+            'layout' => $this->layout,
+            'label' => $this->label,
+            'subtitle' => $this->subtitle,
+            'accent' => $this->accent,
+            'background' => $background,
+        ];
+    }
+
+    public function toApi(): array
+    {
+        return [
+            'id' => $this->id,
+            'name' => $this->name,
+            'layout' => $this->layout,
+            'layout_name' => self::LAYOUTS[$this->layout]['name'] ?? $this->layout,
+            'needs_background' => $this->needsBackground(),
+            'label' => $this->label,
+            'subtitle' => $this->subtitle,
+            'accent' => $this->accent,
+            'sample_keys' => $this->sample_keys ?? [],
+            'updated_at' => $this->updated_at,
+        ];
+    }
+}

@@ -40,10 +40,16 @@ class ContentJobService
         return Worker::query()->assignedTo($userId, Worker::TYPE_CONTENT)->exists();
     }
 
-    /** Bài ảnh cần content-worker dựng: có chữ trên ảnh hoặc dạng bài có bìa ghép. */
-    public static function needsBuild(?string $sampleKey, bool $hasText): bool
+    /** Bài ảnh cần content-worker dựng: có chữ trên ảnh, có mẫu bìa (a90-fe note/mau-bia.txt) hoặc dạng bài có bìa ghép. */
+    public static function needsBuild(?string $sampleKey, bool $hasText, bool $hasCover = false): bool
     {
-        return $hasText || (bool) (PostSamples::get((string) $sampleKey)['cover_collage'] ?? false);
+        return $hasText || $hasCover || (bool) (PostSamples::get((string) $sampleKey)['cover_collage'] ?? false);
+    }
+
+    /** Worker gửi thêm 1 ảnh bìa ở ĐẦU: bài có mẫu bìa, hoặc (bài cũ) dạng bài có bìa ghép. */
+    public static function addsCover(SocialPost $post): bool
+    {
+        return ! empty($post->cover) || (bool) (PostSamples::get((string) $post->sample_key)['cover_collage'] ?? false);
     }
 
     /**
@@ -58,7 +64,7 @@ class ContentJobService
 
         $images = $post->images()->orderBy('position')->get();
         $hasText = $images->contains(fn (SocialPostImage $i) => trim((string) $i->overlay_text) !== '');
-        $needs = ! $post->isVideo() && $images->isNotEmpty() && self::needsBuild($post->sample_key, $hasText);
+        $needs = ! $post->isVideo() && $images->isNotEmpty() && self::needsBuild($post->sample_key, $hasText, ! empty($post->cover));
         foreach ($images as $image) {
             $image->update(['overlay_path' => null, 'overlay_status' => $needs ? 'pending' : null]);
         }
@@ -130,15 +136,17 @@ class ContentJobService
             'post_id' => $post->id,
             'sample_key' => $job->sample_key ?? $post->sample_key,
             'sample_name' => $sample['name'] ?? null,
-            // true: worker phải gửi thêm 1 ảnh bìa ghép ở ĐẦU (số ảnh gửi = số nguyên liệu + 1)
-            'cover_collage' => (bool) ($sample['cover_collage'] ?? false),
+            // true: worker phải gửi thêm 1 ảnh bìa ghép ở ĐẦU (số ảnh gửi = số nguyên liệu + 1). Bài có mẫu bìa: false,
+            // bìa theo cover.layout
+            'cover_collage' => empty($post->cover) && (bool) ($sample['cover_collage'] ?? false),
             // true (bài "Chọn giày theo Gu", 2026-12-02): worker thêm 1 SLIDE SẢN PHẨM ngay trước mỗi ảnh ->
             // gửi lại (bìa) + 2 x số ảnh: [bìa, sản phẩm 1, outfit 1, sản phẩm 2, outfit 2...]
             'product_slides' => (bool) ($sample['product_slides'] ?? false),
             'hook' => $post->hook,
             // Bìa lô "Outfit - theo sản phẩm" (2026-11-24): { background: 1 ảnh lịch sử tạo ảnh của sản phẩm (ngẫu nhiên trong
             // ảnh mới nhất) | null = dùng ảnh outfit đầu } -> in hook phía trên kiểu bìa tạp chí
-            'cover' => $this->productBatchCover($post),
+            // Bài có mẫu bìa (a90-fe note/mau-bia.txt): { layout, label, subtitle ({n} đã thay), accent, background: link | null }
+            'cover' => $this->templateCover($post) ?? $this->productBatchCover($post),
             'images' => $post->images->sortBy('position')->values()->map(function (SocialPostImage $i, int $k) use ($byProduct, $library, $post) {
                 $generation = $i->output?->generation;
 
@@ -164,6 +172,30 @@ class ContentJobService
                     ] : []),
                 ];
             })->all(),
+        ];
+    }
+
+    /**
+     * Bìa theo mẫu bìa (bản chụp social_posts.cover). Nền: ảnh chủ shop / lệnh chọn; bài lô "Outfit - theo sản phẩm" /
+     * "Chọn giày theo Gu" thì A51 chọn như cũ (ảnh lịch sử tạo ảnh của sản phẩm đầu). {n} = số slide sau bìa.
+     */
+    private function templateCover(SocialPost $post): ?array
+    {
+        $cover = $post->cover;
+        if (! $cover) {
+            return null;
+        }
+        $outputId = $cover['background']['output_id'] ?? null;
+        $output = $outputId ? \App\Models\GenerationOutput::query()->find($outputId) : null;
+        $background = $output?->image_path ? $this->media->url($output->image_path) : ($this->productBatchCover($post)['background'] ?? null);
+        $n = $post->images()->where('added_by_worker', false)->count();
+
+        return [
+            'layout' => $cover['layout'],
+            'label' => $cover['label'] ?? null,
+            'subtitle' => isset($cover['subtitle']) ? str_replace('{n}', (string) $n, $cover['subtitle']) : null,
+            'accent' => $cover['accent'] ?? null,
+            'background' => $background,
         ];
     }
 
@@ -202,7 +234,7 @@ class ContentJobService
         $post = $job->post()->firstOrFail();
         $images = $post->images()->orderBy('position')->get();
         $sample = PostSamples::get((string) $post->sample_key);
-        $cover = (bool) ($sample['cover_collage'] ?? false);
+        $cover = self::addsCover($post);
         $pairs = (bool) ($sample['product_slides'] ?? false);
         $need = $images->count() * ($pairs ? 2 : 1) + ($cover ? 1 : 0);
         ksort($files);
@@ -241,8 +273,13 @@ class ContentJobService
 
             $post = SocialPost::query()->lockForUpdate()->findOrFail($job->social_post_id);
             if ($post->status === SocialPostStatus::Generating) {
-                $post->syncStatus();
-                $post->save();
+                if ($post->platforms) {
+                    $post->syncStatus();
+                    $post->save();
+                } else {
+                    // Bài tạo tay chưa chọn nền tảng (a90-fe note/mau-bia.txt): AI viết nội dung (nếu bật) rồi "Chờ gửi"
+                    app(\App\Services\Social\SocialPostService::class)->contentBuilt($post);
+                }
             }
         });
     }
@@ -260,6 +297,9 @@ class ContentJobService
             $post = SocialPost::query()->lockForUpdate()->findOrFail($job->social_post_id);
             $post->images()->where('overlay_status', 'pending')->update(['overlay_status' => 'failed']);
             if ($post->status === SocialPostStatus::Generating) {
+                if (! $post->platforms && ! $post->hasManualContent()) {
+                    $post->fill($post->defaultContent()); // bài tạo tay: dựng lỗi vẫn có tiêu đề mặc định để sửa / gửi
+                }
                 $post->status = SocialPostStatus::PendingReview;
                 $post->last_error = ['code' => self::FAILED_CODE, 'message' => 'Dựng nội dung lỗi ('.$errorCode.'), sửa chữ hoặc bấm "Dựng lại".'];
                 $post->save();

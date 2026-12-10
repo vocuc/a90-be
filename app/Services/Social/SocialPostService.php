@@ -18,6 +18,7 @@ use App\Models\User;
 use App\Models\Worker;
 use App\Services\AuditLogger;
 use App\Services\Channel\ContentJobService;
+use App\Support\PostSamples;
 use Carbon\CarbonInterface;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Collection;
@@ -47,7 +48,7 @@ class SocialPostService
      * @param  array<int, array{generation_id: int, output_id: int}>  $refs
      * @param  array{title?: ?string, content?: ?string, hashtags?: ?array}  $content  người dùng tự nhập (không bắt buộc)
      */
-    public function createFromImages(User $user, Channel $channel, array $refs, string $idempotencyKey, array $content = [], ?int $batchId = null, bool $aiContent = false): SocialPost
+    public function createFromImages(User $user, Channel $channel, array $refs, string $idempotencyKey, array $content = [], ?int $batchId = null, bool $aiContent = false, ?array $build = null): SocialPost
     {
         $source = $batchId ? SocialPost::SOURCE_BATCH : SocialPost::SOURCE_EXISTING;
         if ($existing = $this->findExisting($user, $idempotencyKey, $source)) {
@@ -60,11 +61,13 @@ class SocialPostService
         }
         $outputs = $this->resolveOwnedOutputs($user, $refs, 'images');
         $this->assertInChannel($outputs, $channel, 'images');
+        // Bài dựng theo dạng bài + mẫu bìa (a90-fe note/mau-bia.txt): content-worker dựng ảnh rồi mới sang bước nội dung
+        $build = $build !== null ? $this->resolveBuild($user, $channel, $outputs, $build) : null;
 
         try {
             $manual = self::manualContent($content);
             $aiContent = $aiContent && SocialContentJobService::enabled() && $manual['title'] === '' && trim((string) $manual['content']) === '' && ! $manual['hashtags'];
-            $post = DB::transaction(function () use ($user, $channel, $outputs, $idempotencyKey, $manual, $source, $batchId, $aiContent) {
+            $post = DB::transaction(function () use ($user, $channel, $outputs, $idempotencyKey, $manual, $source, $batchId, $aiContent, $build) {
                 $post = SocialPost::query()->create([
                     'user_id' => $user->id,
                     'channel_id' => $channel->id,
@@ -74,12 +77,16 @@ class SocialPostService
                     'ai_content' => $aiContent,
                     'image_batch_id' => $batchId,
                     'idempotency_key' => $idempotencyKey,
+                    ...($build ? ['sample_key' => $build['sample_key'], 'hook' => $build['hook'], 'cover' => $build['cover']] : []),
                     ...$manual,
                 ]);
                 foreach ($outputs->values() as $i => $output) {
-                    $post->images()->create(['generation_id' => $output->generation_id, 'output_id' => $output->id, 'position' => $i + 1]);
+                    $post->images()->create(['generation_id' => $output->generation_id, 'output_id' => $output->id, 'position' => $i + 1,
+                        'overlay_text' => $build['texts'][$i] ?? null]);
                 }
-                $this->imagesReady($post);
+                if (! $build || ! app(ContentJobService::class)->queueForPost($post)) {
+                    $this->imagesReady($post);
+                }
 
                 $this->audit->log('social_post.create', $post, ['source' => $source, 'channel_id' => $channel->id, 'image_batch_id' => $batchId, 'images' => $outputs->count(), 'ai_content' => $aiContent], $user->id);
 
@@ -191,6 +198,87 @@ class SocialPostService
                 $this->imagesReady($post);
             }
         });
+    }
+
+    /**
+     * Dạng bài cho bài tạo tay (a90-fe note/mau-bia.txt mục 2): bài viết mẫu ĐÃ BẬT lấy ảnh có sẵn của kênh, dạng ảnh
+     * (hiện chỉ top_n). "Ảnh thường" = sample_key null, không nằm ở đây.
+     *
+     * @return array<string, array> key => bài viết mẫu
+     */
+    public static function manualSamples(): array
+    {
+        return array_filter(PostSamples::enabled(), fn ($s) => ($s['image_source'] ?? PostSamples::SOURCE_LIBRARY) === PostSamples::SOURCE_LIBRARY
+            && in_array('photo', $s['formats'], true));
+    }
+
+    /**
+     * Kiểm tra phần dựng của bài tạo tay: { sample_key: ?string, hook, texts: [?string], cover: { template_id, generation_id?, output_id? } }
+     * -> { sample_key, hook, texts, cover: bản chụp mẫu bìa }. Ảnh nền bìa là 1 ảnh RIÊNG của kênh, không trùng ảnh slide.
+     *
+     * @param  Collection<int, GenerationOutput>  $outputs  ảnh slide (đã kiểm tra thuộc kênh)
+     */
+    private function resolveBuild(User $user, Channel $channel, Collection $outputs, array $build): array
+    {
+        $sampleKey = ($build['sample_key'] ?? null) ?: null;
+        $errors = [];
+        $sample = null;
+        if ($sampleKey !== null) {
+            $sample = self::manualSamples()[$sampleKey] ?? null;
+            if (! $sample) {
+                throw ValidationException::withMessages(['sample_key' => 'Dạng bài không dùng được cho bài tạo tay.']);
+            }
+        }
+        // Bìa chiếm 1 slide: số ảnh slide tối đa MAX_IMAGES - 1
+        $min = $sample['slides']['min'] ?? 1;
+        $max = min($sample['slides']['max'] ?? SocialPost::MAX_IMAGES, SocialPost::MAX_IMAGES - 1);
+        if ($outputs->count() < $min || $outputs->count() > $max) {
+            $errors['images'] = ($sample ? "Dạng \"{$sample['name']}\" cần " : 'Bài cần ').($min === $max ? $min : "{$min} - {$max}").' ảnh (chưa tính bìa).';
+        }
+        $hook = trim((string) ($build['hook'] ?? ''));
+        if ($hook === '' || mb_strlen($hook) > 200) {
+            $errors['hook'] = 'Hook bắt buộc, tối đa 200 ký tự.';
+        }
+
+        $template = $user->coverTemplates()->find((int) ($build['cover']['template_id'] ?? 0));
+        if (! $template) {
+            $errors['cover.template_id'] = 'Chọn mẫu bìa.';
+        } elseif (! $template->usableFor($sampleKey)) {
+            $errors['cover.template_id'] = "Mẫu bìa \"{$template->name}\" chưa gắn dạng bài này.";
+        }
+        $background = null;
+        if ($template?->needsBackground()) {
+            $ref = ['generation_id' => (int) ($build['cover']['generation_id'] ?? 0), 'output_id' => (int) ($build['cover']['output_id'] ?? 0)];
+            if (! $ref['output_id']) {
+                $errors['cover.output_id'] = 'Mẫu bìa này cần chọn 1 ảnh nền.';
+            } elseif ($outputs->contains(fn (GenerationOutput $o) => $o->id === $ref['output_id'])) {
+                $errors['cover.output_id'] = 'Ảnh nền bìa phải là ảnh riêng, không trùng ảnh trong bài.';
+            } else {
+                $bg = $this->resolveOwnedOutputs($user, [$ref], 'cover');
+                $this->assertInChannel($bg, $channel, 'cover');
+                $background = $ref;
+            }
+        }
+        if ($errors) {
+            throw ValidationException::withMessages($errors);
+        }
+
+        $texts = [];
+        foreach ($outputs->keys() as $i) {
+            $text = trim((string) ($build['texts'][$i] ?? ''));
+            $texts[$i] = $text !== '' ? \Illuminate\Support\Str::limit($text, 150, '') : null;
+        }
+
+        return ['sample_key' => $sampleKey, 'hook' => $hook, 'texts' => $texts, 'cover' => $template->snapshot($background)];
+    }
+
+    /**
+     * Content-worker dựng xong bài tạo tay chưa chọn nền tảng (ContentJobService::complete): sang bước nội dung như ảnh
+     * vừa xong (AI viết nếu bật, không thì "Chờ gửi"). Gọi trong transaction, bài đã khoá.
+     */
+    public function contentBuilt(SocialPost $post): void
+    {
+        $this->imagesReady($post);
     }
 
     /**

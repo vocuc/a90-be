@@ -30,6 +30,8 @@ class ContentPlanItem extends Model
             // Bài lấy ảnh bằng lô tự động mới (unboxing): { product_id }
             'product_batch' => 'array',
             'hashtags' => 'array',
+            // Bản chụp mẫu bìa (a90-fe note/mau-bia.txt): { template_id, name, layout, label, subtitle, accent, background }
+            'cover' => 'array',
         ];
     }
 

@@ -99,6 +99,12 @@ class User extends Authenticatable
         return $this->hasMany(ChannelTopic::class);
     }
 
+    /** Mẫu bìa của shop, dùng chung mọi kênh (a90-fe note/mau-bia.txt). */
+    public function coverTemplates(): HasMany
+    {
+        return $this->hasMany(CoverTemplate::class);
+    }
+
     /** CŨ - kho hashtag theo shop, chỉ còn để chép sang kênh đầu tiên (nay kho hashtag nằm ở từng kênh). */
     public function shopHashtags(): BelongsToMany
     {

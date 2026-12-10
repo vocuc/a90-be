@@ -421,6 +421,8 @@ class ChannelContentController extends Controller
             'sample_key' => $p->sample_key,
             'sample_name' => $p->sample_key ? (PostSamples::get($p->sample_key)['name'] ?? $p->sample_key) : null,
             'hook' => $p->hook,
+            // Bản chụp mẫu bìa (a90-fe note/mau-bia.txt) | null
+            'cover' => $p->cover,
             'topic' => $p->topic?->name,
             'title' => $p->title,
             'hashtags' => $p->hashtags ?? [],

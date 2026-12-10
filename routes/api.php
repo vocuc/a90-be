@@ -5,6 +5,7 @@ use App\Http\Controllers\Api\V1\AuthController;
 use App\Http\Controllers\Api\V1\ChannelPlanApiController;
 use App\Http\Controllers\Api\V1\Creator\ChannelContentController;
 use App\Http\Controllers\Api\V1\Creator\ChannelController;
+use App\Http\Controllers\Api\V1\Creator\CoverTemplateController;
 use App\Http\Controllers\Api\V1\Creator\CreativeAssetController;
 use App\Http\Controllers\Api\V1\Creator\TopicController;
 use App\Http\Controllers\Api\V1\Creator\CreativeController;
@@ -164,6 +165,11 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
             Route::post('topic-jobs', [TopicController::class, 'startJob']);
             Route::put('topics/{topic}', [TopicController::class, 'update'])->whereNumber('topic');
             Route::delete('topics/{topic}', [TopicController::class, 'destroy'])->whereNumber('topic');
+            // Mẫu bìa của shop, dùng chung mọi kênh (a90-fe note/mau-bia.txt)
+            Route::get('cover-templates', [CoverTemplateController::class, 'index']);
+            Route::post('cover-templates', [CoverTemplateController::class, 'store']);
+            Route::put('cover-templates/{template}', [CoverTemplateController::class, 'update'])->whereNumber('template');
+            Route::delete('cover-templates/{template}', [CoverTemplateController::class, 'destroy'])->whereNumber('template');
             Route::get('channel-posts/{post}', [ChannelContentController::class, 'channelPost'])->whereNumber('post');
             Route::put('channel-posts/{post}/overlays', [ChannelContentController::class, 'updateOverlays'])->whereNumber('post');
             Route::post('channel-posts/{post}/redo', [ChannelContentController::class, 'redo'])->whereNumber('post');
