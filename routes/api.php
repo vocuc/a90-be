@@ -234,6 +234,8 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
         Route::prefix('social')->group(function () {
             Route::get('posts', [PostController::class, 'index']);
             Route::post('posts/from-images', [PostController::class, 'storeFromImages']);
+            // Tải ảnh từ máy làm ảnh nền bìa (a90-fe note/mau-bia.txt), trả upload_path gửi kèm from-images
+            Route::post('cover-backgrounds', [PostController::class, 'uploadCoverBackground'])->middleware('throttle:generations');
             // Lập lịch đăng bài nhiều lô: đưa vào queue, mỗi lô 1 bài, giờ đăng dải đều trong khung giờ
             Route::post('posts/schedule-batches', [PostController::class, 'scheduleBatches'])->middleware('throttle:generations');
             Route::get('posts/{post}', [PostController::class, 'show'])->whereNumber('post');

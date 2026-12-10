@@ -930,6 +930,35 @@ class SocialPostTest extends TestCase
         $this->assertSame(3, $images->whereNotNull('overlay_path')->count());
     }
 
+    public function test_manual_post_with_uploaded_cover_background(): void
+    {
+        $user = $this->creator();
+        $other = $this->creator();
+        [, $contentToken] = $this->contentWorker($user);
+        $tpl = $this->coverTemplate($user);
+
+        $this->actingAs($user)->post('/api/v1/social/cover-backgrounds', ['image' => UploadedFile::fake()->create('a.pdf', 10, 'application/pdf')],
+            ['Accept' => 'application/json'])->assertStatus(422)->assertJsonValidationErrors('image');
+        $path = $this->actingAs($user)->post('/api/v1/social/cover-backgrounds', ['image' => UploadedFile::fake()->image('nen.jpg', 600, 900)],
+            ['Accept' => 'application/json'])->assertCreated()->assertJsonStructure(['data' => ['upload_path', 'url']])->json('data.upload_path');
+        $this->assertStringStartsWith("cover-uploads/{$user->id}/", $path);
+        $otherPath = $this->actingAs($other)->post('/api/v1/social/cover-backgrounds', ['image' => UploadedFile::fake()->image('x.jpg', 60, 90)],
+            ['Accept' => 'application/json'])->assertCreated()->json('data.upload_path');
+
+        // Đường dẫn của shop khác / không tồn tại: chặn
+        foreach ([$otherPath, "cover-uploads/{$user->id}/khong-co.jpg", "cover-uploads/{$user->id}/../{$other->id}/x.jpg"] as $bad) {
+            $this->fromImages($user, [$this->completedImage($user)], ['hook' => 'Hook', 'cover' => ['template_id' => $tpl['id'], 'upload_path' => $bad]])
+                ->assertStatus(422)->assertJsonValidationErrors('cover.upload_path');
+        }
+
+        $id = $this->fromImages($user, [$this->completedImage($user)], ['hook' => 'Hook', 'cover' => ['template_id' => $tpl['id'], 'upload_path' => $path]])
+            ->assertCreated()->json('data.id');
+        $this->assertSame(['path' => $path], SocialPost::query()->findOrFail($id)->cover['background']);
+        $bg = $this->withToken($contentToken)->getJson('/api/v1/worker-jobs')->assertOk()
+            ->assertJsonPath('data.request.post_id', $id)->json('data.request.cover.background');
+        $this->assertNotEmpty($bg);
+    }
+
     public function test_manual_post_with_cover_then_ai_writes_content(): void
     {
         $user = $this->creator();

@@ -71,6 +71,23 @@ class PostController extends Controller
      * Tạo bài từ ảnh của một lô (image_batch_id) hoặc ảnh đã có trong lịch sử tạo ảnh. Không tính phí, trừ khi bật
      * ai_content (AI viết nội dung, note/ai-viet-noi-dung-bai-dang.txt ở repo frontend).
      */
+    /** Ảnh nền bìa tải từ máy: lưu vào thư mục riêng của shop, bài gửi lại upload_path (SocialPostService::resolveBuild). */
+    public function uploadCoverBackground(Request $request): JsonResponse
+    {
+        $request->validate([
+            'image' => ['required', 'file', 'image', 'mimes:jpg,jpeg,png,webp', 'max:10240'],
+        ], [
+            'image.required' => 'Chọn ảnh.',
+            'image.image' => 'File không phải ảnh.',
+            'image.mimes' => 'Chỉ nhận ảnh jpg, png, webp.',
+            'image.max' => 'Ảnh tối đa 10 MB.',
+        ]);
+        $media = app(\App\Services\MediaStorage::class);
+        [$path] = $media->storeOptimizedImage($request->file('image'), SocialPostService::coverUploadDir($request->user()), [2000]);
+
+        return response()->json(['data' => ['upload_path' => $path, 'url' => $media->url($path)]], 201);
+    }
+
     public function storeFromImages(Request $request): JsonResponse
     {
         $data = $request->validate([
@@ -90,6 +107,7 @@ class PostController extends Controller
             'cover.template_id' => ['required_with:cover', 'integer'],
             'cover.generation_id' => ['nullable', 'integer'],
             'cover.output_id' => ['nullable', 'integer'],
+            'cover.upload_path' => ['nullable', 'string', 'max:255'],
             ...self::contentRules(),
         ], [
             'images.max' => 'Tối đa '.SocialPost::MAX_IMAGES.' ảnh mỗi bài.',

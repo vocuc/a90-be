@@ -187,7 +187,9 @@ class ContentJobService
         }
         $outputId = $cover['background']['output_id'] ?? null;
         $output = $outputId ? \App\Models\GenerationOutput::query()->find($outputId) : null;
-        $background = $output?->image_path ? $this->media->url($output->image_path) : ($this->productBatchCover($post)['background'] ?? null);
+        $uploaded = $cover['background']['path'] ?? null;
+        $background = $uploaded ? $this->media->url($uploaded)
+            : ($output?->image_path ? $this->media->url($output->image_path) : ($this->productBatchCover($post)['background'] ?? null));
         $n = $post->images()->where('added_by_worker', false)->count();
 
         return [

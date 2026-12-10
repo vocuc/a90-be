@@ -247,7 +247,16 @@ class SocialPostService
             $errors['cover.template_id'] = "Mẫu bìa \"{$template->name}\" chưa gắn dạng bài này.";
         }
         $background = null;
-        if ($template?->needsBackground()) {
+        $upload = trim((string) ($build['cover']['upload_path'] ?? ''));
+        if ($template?->needsBackground() && $upload !== '') {
+            // Ảnh tải từ máy: chỉ nhận đường dẫn trong thư mục của chính shop, file phải còn trên disk
+            $dir = self::coverUploadDir($user).'/';
+            if (! str_starts_with($upload, $dir) || str_contains($upload, '..') || ! app(\App\Services\MediaStorage::class)->disk()->exists($upload)) {
+                $errors['cover.upload_path'] = 'Ảnh nền tải lên không hợp lệ, tải lại.';
+            } else {
+                $background = ['path' => $upload];
+            }
+        } elseif ($template?->needsBackground()) {
             $ref = ['generation_id' => (int) ($build['cover']['generation_id'] ?? 0), 'output_id' => (int) ($build['cover']['output_id'] ?? 0)];
             if (! $ref['output_id']) {
                 $errors['cover.output_id'] = 'Mẫu bìa này cần chọn 1 ảnh nền.';
@@ -276,6 +285,12 @@ class SocialPostService
      * Content-worker dựng xong bài tạo tay chưa chọn nền tảng (ContentJobService::complete): sang bước nội dung như ảnh
      * vừa xong (AI viết nếu bật, không thì "Chờ gửi"). Gọi trong transaction, bài đã khoá.
      */
+    /** Thư mục ảnh nền bìa chủ shop tải từ máy. */
+    public static function coverUploadDir(User $user): string
+    {
+        return 'cover-uploads/'.$user->id;
+    }
+
     public function contentBuilt(SocialPost $post): void
     {
         $this->imagesReady($post);
