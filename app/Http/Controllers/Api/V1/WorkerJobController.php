@@ -345,6 +345,12 @@ class WorkerJobController extends Controller
     private function outfitText(?ImageBatch $batch, int $position): array
     {
         $index = $position - (ImageBatch::isProductMode($batch?->outfit_mode) ? 1 : 2);
+        // "1 đôi – nhiều cách phối" (2026-12-11): ảnh k tìm outfit theo hashtag outfit_tags[k] (look_tag); chữ do
+        // content-worker in -> worker phối đồ nhận text rỗng
+        if ($batch?->outfit_mode === ImageBatch::OUTFIT_MODE_ONE_SHOE) {
+            return ['outfit_index' => max(1, $index + 1), 'text' => '', 'look_tag' => $index >= 0 ? ($batch->outfit_tags[$index] ?? null) : null,
+                'look_label' => $index >= 0 ? ($batch->outfit_labels[$index] ?? null) : null];
+        }
 
         return ['outfit_index' => max(1, $index + 1), 'text' => $index >= 0 ? (string) ($batch?->outfit_labels[$index] ?? '') : ''];
     }

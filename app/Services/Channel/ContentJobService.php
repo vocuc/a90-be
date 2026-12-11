@@ -129,7 +129,11 @@ class ContentJobService
         $sample = PostSamples::get((string) $post->sample_key);
         // Bài "Outfit - theo sản phẩm" (2026-11-24): mỗi slide = ảnh outfit (2/3 trái) + 3 ảnh lịch sử tạo ảnh mới nhất của
         // sản phẩm (cột phải) + mã "MS<số thứ tự>" (bỏ id outfit 2026-12-05)
-        $byProduct = \App\Models\ImageBatch::isProductMode($post->imageBatch()->value('outfit_mode'));
+        $batch = $post->imageBatch()->first(['id', 'outfit_mode', 'outfit_labels']);
+        // "1 đôi – nhiều cách phối" (2026-12-11): cùng 1 sản phẩm, không cột ảnh sản phẩm / mã; mỗi ảnh 1 nhãn (label)
+        $oneShoe = $batch?->outfit_mode === \App\Models\ImageBatch::OUTFIT_MODE_ONE_SHOE;
+        $byProduct = ! $oneShoe && \App\Models\ImageBatch::isProductMode($batch?->outfit_mode);
+        $labels = $oneShoe ? array_values($batch->outfit_labels ?? []) : [];
         $library = app(\App\Services\ShopImageLibrary::class);
 
         return [
@@ -147,7 +151,7 @@ class ContentJobService
             // ảnh mới nhất) | null = dùng ảnh outfit đầu } -> in hook phía trên kiểu bìa tạp chí
             // Bài có mẫu bìa (a90-fe note/mau-bia.txt): { layout, label, subtitle ({n} đã thay), accent, background: link | null }
             'cover' => $this->templateCover($post) ?? $this->productBatchCover($post),
-            'images' => $post->images->sortBy('position')->values()->map(function (SocialPostImage $i, int $k) use ($byProduct, $library, $post) {
+            'images' => $post->images->sortBy('position')->values()->map(function (SocialPostImage $i, int $k) use ($byProduct, $library, $post, $oneShoe, $labels) {
                 $generation = $i->output?->generation;
 
                 return [
@@ -160,6 +164,8 @@ class ContentJobService
                     // Tên outfit OOTD worker phối đồ đã vẽ (null = ảnh cũ / không phải ảnh outfit)
                     'outfit_title' => $generation?->outfit_title,
                     'text' => trim((string) $i->overlay_text) ?: null,
+                    // Nhãn ảnh outfit thứ k (bài "1 đôi – nhiều cách phối"): content-worker in "01" + nhãn góc trên trái
+                    ...($oneShoe ? ['label' => $labels[$k] ?? null] : []),
                     // Bỏ template chữ 2026-12-03: content-worker in theo kiểu cố định của dạng bài
                     ...($byProduct ? [
                         // tối đa PRODUCT_HISTORY ảnh TẠO CHO KÊNH CỦA BÀI (2026-12-02), thiếu = ô trống

@@ -30,6 +30,7 @@ use App\Services\Social\SocialContentJobService;
 use App\Services\Social\SocialPostService;
 use App\Services\Social\VideoPostService;
 use App\Services\StockBatchService;
+use App\Support\OneShoeLooks;
 use App\Support\PostSamples;
 use App\Support\ProductTags;
 use App\Support\VietnamHolidays;
@@ -1019,6 +1020,10 @@ class ChannelPlanService
         if (! Worker::query()->assignedTo($channel->user_id, Worker::TYPE_OUTFIT)->exists()) {
             $errors[] = 'Shop chưa được gắn worker phối đồ, không tạo được lô phối đồ.';
         }
+        // "1 đôi – nhiều cách phối" (2026-12-11): hashtag lấy từ outfit.looks, kiểm tra riêng
+        if (($sample['outfit_mode'] ?? null) === ImageBatch::OUTFIT_MODE_ONE_SHOE) {
+            return $this->validateOneShoe($channel, $sample, $raw, $count, $productId, $errors);
+        }
         // Hashtag chủ đề: worker phối đồ tìm outfit trên OOTD theo các hashtag này (dạng OOTD: không dấu, liền, thường)
         $tags = collect(is_array($raw['outfit']['tags'] ?? null) ? $raw['outfit']['tags'] : [])
             ->map(fn ($t) => self::ootdTag((string) $t))->filter()->unique()->values()->all();
@@ -1069,6 +1074,58 @@ class ChannelPlanService
         }
 
         return $outfit;
+    }
+
+    /**
+     * Bài "1 đôi – nhiều cách phối" (one_shoe_many_styles, a90-fe note/xay-kenh-tiktok/bai-viet-mau/one_shoe_many_styles.txt):
+     * outfit.product_id = 1 sản phẩm có tag kieu + ảnh tạo của kênh; outfit.axis = trục (OneShoeLooks); outfit.looks = 3-4
+     * {text, tag} theo thứ tự ảnh, tag thuộc bảng của trục, không trùng; outfit.count = số nhãn + 1 (bìa).
+     * Lô: tags = hashtag từng ảnh (theo thứ tự), labels = chữ từng ảnh (content-worker in, worker phối đồ không in).
+     */
+    private function validateOneShoe(Channel $channel, array $sample, array $raw, int $count, ?int $productId, array &$errors): array
+    {
+        $axis = (string) ($raw['outfit']['axis'] ?? '');
+        if (! in_array($axis, OneShoeLooks::axes(), true)) {
+            $errors[] = 'outfit.axis phải là '.implode(' | ', OneShoeLooks::axes()).'.';
+        }
+        if (! $productId) {
+            $errors[] = 'Bài này cần outfit.product_id = 1 sản phẩm (mọi ảnh outfit đi cùng đôi giày này).';
+        } elseif (! ProductTags::shoeMatch(Product::query()->whereKey($productId)->first(['id', 'tags'])?->tags['kieu'] ?? null)) {
+            $errors[] = "Sản phẩm {$productId} chưa có tag kieu (loại giày): chạy /gan-tag-san-pham hoặc chọn sản phẩm khác.";
+        }
+        if (! empty($raw['outfit']['product_ids']) || ! empty($raw['outfit']['texts']) || ! empty($raw['outfit']['tags'])) {
+            $errors[] = 'Bài này không gửi outfit.product_ids / outfit.texts / outfit.tags: nhãn + hashtag nằm trong outfit.looks.';
+        }
+        $looks = array_values(is_array($raw['outfit']['looks'] ?? null) ? $raw['outfit']['looks'] : []);
+        [$min, $max] = [$sample['looks']['min'] ?? OneShoeLooks::LOOKS_MIN, $sample['looks']['max'] ?? OneShoeLooks::LOOKS_MAX];
+        $texts = $tags = [];
+        if (count($looks) < $min || count($looks) > $max) {
+            $errors[] = "outfit.looks cần {$min}-{$max} nhãn (mỗi ảnh outfit 1 nhãn {text, tag}), đang có ".count($looks).'.';
+        } else {
+            $allowed = OneShoeLooks::tagsOf($axis);
+            foreach ($looks as $i => $look) {
+                $k = $i + 1;
+                $text = trim(preg_replace(['/[\x{1F000}-\x{1FFFF}\x{2600}-\x{27BF}\x{FE0F}\x{200D}]/u', '/\s+/u'], ['', ' '], (string) ($look['text'] ?? '')));
+                $tag = self::ootdTag((string) ($look['tag'] ?? ''));
+                if ($text === '' || mb_strlen($text) > PostSamples::LABEL_MAX) {
+                    $errors[] = "outfit.looks[{$k}].text (nhãn in lên ảnh) cần 1-".PostSamples::LABEL_MAX.' ký tự.';
+                }
+                if ($allowed && ! in_array($tag, $allowed, true)) {
+                    $errors[] = "outfit.looks[{$k}].tag \"{$tag}\" không thuộc trục {$axis}: chọn 1 trong ".implode(', ', $allowed).'.';
+                }
+                $texts[] = $text;
+                $tags[] = $tag;
+            }
+            if (count(array_unique($tags)) !== count($tags) || count(array_unique(array_map('mb_strtolower', $texts))) !== count($texts)) {
+                $errors[] = 'outfit.looks không được trùng nhãn / hashtag.';
+            }
+            if ($count !== count($looks) + 1) {
+                $errors[] = 'outfit.count phải = số nhãn + 1 (bìa) = '.(count($looks) + 1).'.';
+            }
+        }
+
+        return ['count' => $count, 'product_id' => $productId, 'tags' => $tags, 'labels' => $texts,
+            'mode' => ImageBatch::OUTFIT_MODE_ONE_SHOE, 'axis' => $axis];
     }
 
     /**
@@ -1352,7 +1409,11 @@ class ChannelPlanService
         $productId = ! empty($outfit['product_id']) ? (int) $outfit['product_id'] : null;
         $batches = $this->outfitBatches->create($user, 1, (int) $outfit['count'], (bool) $user->logoPath(), $key, $workerId,
             $productId ? [$productId] : null, (bool) $productId, $hook, $outfit['tags'] ?? [], $textTemplateId, $outfit['labels'] ?? null,
-            $outfit['mode'] ?? null, $outfit['product_ids'] ?? null, $channel->id);
+            $outfit['mode'] ?? null,
+            // "1 đôi – nhiều cách phối": mọi ảnh outfit cùng 1 sản phẩm
+            ($outfit['mode'] ?? null) === ImageBatch::OUTFIT_MODE_ONE_SHOE && $productId
+                ? array_fill(0, (int) $outfit['count'] - 1, $productId) : ($outfit['product_ids'] ?? null),
+            $channel->id);
 
         return $batches[0] ?? throw new BusinessException('OUTFIT_NO_PRODUCT', 'Không tạo được lô phối đồ.', 422);
     }

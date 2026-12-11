@@ -32,8 +32,15 @@ class ImageBatch extends Model
      */
     public const OUTFIT_MODE_STYLE = 'style';
 
+    /**
+     * Lô bài "1 đôi – nhiều cách phối" (one_shoe_many_styles, 2026-12-11): MỌI ảnh outfit cùng 1 sản phẩm, ảnh k tìm outfit
+     * theo hashtag outfit_tags[k] (1 nhãn gu / sự kiện / món đồ mỗi ảnh, chữ = outfit_labels[k] do content-worker in),
+     * Flow vẽ đúng đôi giày. Worker phối đồ KHÔNG in chữ.
+     */
+    public const OUTFIT_MODE_ONE_SHOE = 'one_shoe';
+
     /** Các outfit_mode mỗi ảnh outfit gắn 1 sản phẩm (lô không có ảnh bìa, bìa do content-worker dựng). */
-    public const PRODUCT_MODES = [self::OUTFIT_MODE_PRODUCT, self::OUTFIT_MODE_STYLE];
+    public const PRODUCT_MODES = [self::OUTFIT_MODE_PRODUCT, self::OUTFIT_MODE_STYLE, self::OUTFIT_MODE_ONE_SHOE];
 
     /** Lô kho (stock_state, a90-fe note/kho-nguyen-lieu.txt): đang vẽ / xong hết chưa dùng / đã gắn bài / có ảnh lỗi. */
     public const STOCK_WAITING = 'waiting';

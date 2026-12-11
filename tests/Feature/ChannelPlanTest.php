@@ -981,6 +981,75 @@ class ChannelPlanTest extends TestCase
         $this->assertTrue($slides->every(fn ($s) => $s->overlay_status === 'done' && $s->overlay_path));
     }
 
+    public function test_one_shoe_many_styles_uses_one_product_and_look_tags(): void
+    {
+        // "1 đôi – nhiều cách phối" (2026-12-11): 1 sản phẩm, 3-4 nhãn theo 1 trục; lô mode one_shoe, ảnh k tìm outfit theo
+        // hashtag nhãn k, worker phối đồ không in chữ; content-worker nhận label từng ảnh, gửi lại bìa + N ảnh
+        $this->api('POST', "channels/{$this->channel->id}/lineups", ['items' => [['sample_key' => 'one_shoe_many_styles', 'percent' => 100]]])->assertCreated();
+        $this->channel->lineups()->update(['status' => 'approved', 'approved_at' => now()]);
+        [$outfitWorker] = Worker::register('phoi-do-'.Str::random(4), Worker::TYPE_OUTFIT);
+        $outfitWorker->users()->attach($this->shop->id);
+        $p = \App\Models\Product::query()->create(['user_id' => $this->shop->id, 'name' => 'Mule trắng', 'tags' => ['kieu' => 'giaycaogot']]);
+        \App\Models\ProductImage::query()->create(['product_id' => $p->id, 'path' => 'products/m.png', 'field_key' => 'anh_san_pham', 'position' => 1]);
+        Generation::query()->whereKey((int) preg_replace('/^g(\d+)-o\d+$/', '$1', $this->images(1)[0]))->update(['product_id' => $p->id]);
+        $planId = $this->context()['plan']['id'];
+        $tpl = $this->coverTemplate('tap_chi', ['one_shoe_many_styles']);
+        $looks = [['text' => 'Tiểu thư', 'tag' => 'tieuthu'], ['text' => 'Sang chảnh', 'tag' => 'sangchanh'],
+            ['text' => 'Trẻ trung', 'tag' => 'tretrung'], ['text' => 'Năng động', 'tag' => 'nangdong']];
+        $item = ['slot_index' => 0, 'sample_key' => 'one_shoe_many_styles', 'hook' => '1 đôi giày *4 gu* khác nhau',
+            'outfit' => ['count' => 5, 'product_id' => $p->id, 'axis' => 'gu', 'looks' => $looks],
+            'title' => 'Bạn hợp gu nào?', 'hashtags' => [], 'cover_template_id' => $tpl->id];
+
+        $errors = fn (array $outfit) => implode(' ', $this->api('POST', "channels/{$this->channel->id}/plans/{$planId}/items",
+            ['items' => [[...$item, 'slot_index' => 1, 'outfit' => [...$item['outfit'], ...$outfit]]]])->json('data.rejected.0.errors') ?? []);
+        $this->assertStringContainsString('không thuộc trục gu', $errors(['looks' => [...array_slice($looks, 0, 3), ['text' => 'Đi làm', 'tag' => 'dilam']]]));
+        $this->assertStringContainsString('3-4 nhãn', $errors(['count' => 3, 'looks' => array_slice($looks, 0, 2)]));
+        $this->assertStringContainsString('không được trùng', $errors(['looks' => [...array_slice($looks, 0, 3), $looks[0]]]));
+        $this->assertStringContainsString('outfit.axis', $errors(['axis' => 'mau']));
+        $this->assertStringContainsString('số nhãn + 1', $errors(['count' => 4]));
+        $this->assertStringContainsString('mẫu bìa', implode(' ', $this->api('POST', "channels/{$this->channel->id}/plans/{$planId}/items",
+            ['items' => [[...$item, 'slot_index' => 1, 'cover_template_id' => null]]])->json('data.rejected.0.errors') ?? []));
+
+        $res = $this->api('POST', "channels/{$this->channel->id}/plans/{$planId}/items", ['items' => [$item]])->assertOk();
+        $this->assertSame([0], $res->json('data.accepted'), json_encode($res->json('data.rejected'), JSON_UNESCAPED_UNICODE));
+        $this->actingAs($this->shop)->postJson("/api/v1/creator/channels/{$this->channel->id}/plans/{$planId}/approve")->assertOk();
+
+        $post = SocialPost::query()->where('channel_id', $this->channel->id)->firstOrFail();
+        $batch = \App\Models\ImageBatch::query()->findOrFail($post->image_batch_id);
+        $this->assertSame(4, $post->images()->count(), 'Lô không có bìa: 4 ảnh outfit');
+        $this->assertSame(\App\Models\ImageBatch::OUTFIT_MODE_ONE_SHOE, $batch->outfit_mode);
+        $this->assertSame(['tieuthu', 'sangchanh', 'tretrung', 'nangdong'], $batch->outfit_tags);
+        $this->assertSame([$p->id], $post->images()->with('output.generation')->get()->map(fn ($i) => $i->output->generation->product_id)->unique()->values()->all());
+
+        $token = $outfitWorker->regenerateToken();
+        $seen = [];
+        for ($i = 0; $i < 4; $i++) {
+            $job = $this->withToken($token)->getJson('/api/v1/worker-jobs')->assertOk()->json('data');
+            $this->assertSame('one_shoe', $job['batch']['outfit_mode']);
+            $this->assertSame('', $job['batch']['text'], 'Worker phối đồ không in chữ');
+            $this->assertSame($p->id, $job['product']['id']);
+            $seen[$job['batch']['outfit_index']] = [$job['batch']['look_tag'], $job['batch']['look_label']];
+            $this->withToken($token)->post("/api/v1/worker-jobs/{$job['id']}", ['status' => 'completed',
+                'image' => UploadedFile::fake()->image("o{$i}.png", 30, 40), 'outfit_id' => 9000 + $i, 'outfit_title' => "Outfit {$i}"],
+                ['Accept' => 'application/json'])->assertOk();
+        }
+        ksort($seen);
+        $this->assertSame([1 => ['tieuthu', 'Tiểu thư'], 2 => ['sangchanh', 'Sang chảnh'], 3 => ['tretrung', 'Trẻ trung'], 4 => ['nangdong', 'Năng động']], $seen);
+
+        $this->app['auth']->forgetGuards();
+        $content = $this->withToken($this->contentToken)->getJson('/api/v1/worker-jobs')->assertOk()->json('data');
+        $req = $content['request'];
+        $this->assertSame('one_shoe_many_styles', $req['sample_key']);
+        $this->assertSame('tap_chi', $req['cover']['layout']);
+        $this->assertNotNull($req['cover']['background']);
+        $this->assertFalse($req['product_slides']);
+        $this->assertSame(['Tiểu thư', 'Sang chảnh', 'Trẻ trung', 'Năng động'], array_column($req['images'], 'label'));
+        $this->assertArrayNotHasKey('product_images', $req['images'][0]);
+        $this->withToken($this->contentToken)->post("/api/v1/worker-jobs/{$content['id']}", ['status' => 'completed',
+            'files' => array_map(fn ($k) => UploadedFile::fake()->image("s{$k}.jpg", 30, 40), range(1, 5))], ['Accept' => 'application/json'])->assertOk();
+        $this->assertSame(5, $post->fresh()->images()->count());
+    }
+
     public function test_only_ready_post_samples_are_usable(): void
     {
         config(['ai90.post_samples_enabled' => null]); // mặc định: PostSamples::READY

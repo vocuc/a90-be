@@ -61,7 +61,7 @@ class CoverTemplate extends Model
      * Dạng bài lập kế hoạch BẮT BUỘC có mẫu bìa (người dùng chốt 2026-12-11): shop chưa có mẫu gắn dạng bài thì không lập
      * kế hoạch, bài gửi lên thiếu cover_template_id bị từ chối.
      */
-    public const PLAN_REQUIRED_SAMPLES = ['top_n', 'one_shoe_many_looks', 'shoe_by_style'];
+    public const PLAN_REQUIRED_SAMPLES = ['top_n', 'one_shoe_many_looks', 'shoe_by_style', 'one_shoe_many_styles'];
 
     public const NAME_MAX = 60;
 
@@ -127,7 +127,7 @@ class CoverTemplate extends Model
     public static function sampleOptions(): array
     {
         $samples = collect(PostSamples::enabled())
-            ->filter(fn ($s) => in_array($s['key'], ['top_n', 'one_shoe_many_looks', 'shoe_by_style'], true))
+            ->filter(fn ($s) => in_array($s['key'], self::PLAN_REQUIRED_SAMPLES, true))
             ->map(fn ($s) => $s['name']);
 
         return [self::SAMPLE_PLAIN => 'Ảnh thường', ...$samples->all()];

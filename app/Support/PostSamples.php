@@ -31,7 +31,7 @@ final class PostSamples
      * Làm xong 1 bài (a90-fe note/xay-kenh-tiktok/bai-viet-mau/<key>.txt "ĐÃ LÀM") thì thêm key vào đây.
      * config ai90.post_samples_enabled ghi đè (vd test: ['*'] = bật hết).
      */
-    public const READY = ['top_n', 'lookbook', 'one_shoe_many_looks', 'shoe_by_style', 'unboxing', 'video_type_01'];
+    public const READY = ['top_n', 'lookbook', 'one_shoe_many_looks', 'shoe_by_style', 'one_shoe_many_styles', 'unboxing', 'video_type_01'];
 
     /** @return array<string, array> key => bài viết mẫu (cả bài chưa bật), có cờ enabled */
     public static function all(): array
@@ -198,6 +198,16 @@ final class PostSamples
                 'outfit_mode' => 'style', 'cover_collage' => true, 'product_slides' => true, 'products' => ['min' => 4, 'max' => 5],
                 // Content-worker dựng theo mẫu cố định, KHÔNG dùng template chữ (người dùng chốt 2026-12-02)
                 'no_text_template' => true],
+            // 1 đôi – nhiều cách phối (người dùng chốt 2026-12-11; a90-fe note/xay-kenh-tiktok/bai-viet-mau/one_shoe_many_styles.txt):
+            // 1 sản phẩm, 3-4 ảnh outfit, mỗi ảnh 1 nhãn theo 1 TRỤC (gu / sự kiện / món đồ, OneShoeLooks). Lô phối đồ mode
+            // one_shoe: ảnh k tìm outfit theo hashtag của nhãn k, Flow vẽ đúng đôi giày. CONTENT-WORKER dựng bìa theo mẫu bìa +
+            // in nhãn góc trên trái từng ảnh. Chỉ dùng khi lập kế hoạch (không tạo tay).
+            [...self::sample('one_shoe_many_styles', '1 đôi – nhiều cách phối', 'outfit', 'save', $photo, 4, 5, [
+                self::rule('first', 'product', false, 'Bìa theo mẫu bìa của shop, nền = ảnh lịch sử tạo ảnh của sản phẩm (content-worker dựng)'),
+                self::rule('each', 'outfit', false, 'Người mẫu đi ĐÚNG đôi giày (Flow vẽ), outfit theo nhãn của ảnh; content-worker in "01" + nhãn góc trên trái'),
+            ], true, 'Không chọn ảnh có sẵn. BẮT BUỘC cover_template_id. outfit.product_id = 1 sản phẩm DỄ PHỐI (có tag kieu + ảnh của kênh; kehoach.py products), outfit.axis = "gu" | "su_kien" | "mon_do" (xoay trục: 2 bài liền nhau của dạng này không cùng trục; chủ đề dịp / tình huống -> su_kien, phong cách -> gu, chung chung -> mon_do), outfit.looks = 3-4 phần tử {text, tag} theo thứ tự ảnh: tag thuộc bảng của trục (gu: tieuthu sangchanh tretrung nangdong nutinh sexy streetstyle thanhlich basic vintage banhbeo preppy; su_kien: dilam henho dutiec dulich dicafe dichoi dihoc tet; mon_do: chanvaymini quanshort dammini quanongrong quanjean chanvayxepli aokhoac dambody quanloe damdai chanvaydai), không trùng; text = nhãn in lên ảnh (<= '.self::LABEL_MAX.' ký tự, không emoji, vd "Tiểu thư", "Mùng 1: Đi chúc Tết", "Với chân váy mini"; nhãn tự có thứ tự như "Thứ 2: Đi làm" thì ảnh không in số). Bốc ngẫu nhiên nhãn, không lặp đúng bộ nhãn đã dùng trong 30 ngày; 1 sản phẩm không quay lại dạng này trong 14 ngày. outfit.count = số nhãn + 1 (bìa). KHÔNG gửi outfit.tags / outfit.texts / outfit.product_ids / text_template_id. Hook ~45 ký tự không nêu màu / tên đôi, vd "1 đôi giày *4 gu* khác nhau", "1 đôi đi *cả tuần*", "Đôi này mix với *gì cũng đẹp*". Caption kết: gu "Bạn hợp gu nào? Comment cho shop biết nhé", sự kiện "Bạn sẽ mang đi dịp nào? Comment nhé", món đồ "Bạn thích mix kiểu nào nhất?".', 'outfit_batch'),
+                'outfit_mode' => 'one_shoe', 'cover_collage' => true, 'no_text_template' => true,
+                'looks' => ['min' => \App\Support\OneShoeLooks::LOOKS_MIN, 'max' => \App\Support\OneShoeLooks::LOOKS_MAX]],
             self::sample('box_to_feet', 'Từ hộp lên chân', 'outfit', 'sale', $photo, 2, 4, [
                 self::rule('first', 'product', true, 'Giày trong hộp, chữ bỏ lửng "Đôi này..."'),
                 self::rule('middle', 'outfit', true, 'Outfit mang ĐÚNG kiểu giày đó "...mang lên thế này"'),
