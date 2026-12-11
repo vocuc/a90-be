@@ -998,7 +998,8 @@ class ChannelPlanTest extends TestCase
             ['text' => 'Trẻ trung', 'tag' => 'tretrung'], ['text' => 'Năng động', 'tag' => 'nangdong']];
         $item = ['slot_index' => 0, 'sample_key' => 'one_shoe_many_styles', 'hook' => '1 đôi giày *4 gu* khác nhau',
             'outfit' => ['count' => 5, 'product_id' => $p->id, 'axis' => 'gu', 'looks' => $looks],
-            'title' => 'Bạn hợp gu nào?', 'hashtags' => [], 'cover_template_id' => $tpl->id];
+            'title' => 'Bạn hợp gu nào?', 'content' => "1 đôi mà 4 gu khác nhau nè\n\nBạn hợp gu nào? Comment cho shop biết nhé",
+            'hashtags' => [], 'cover_template_id' => $tpl->id];
 
         $errors = fn (array $outfit) => implode(' ', $this->api('POST', "channels/{$this->channel->id}/plans/{$planId}/items",
             ['items' => [[...$item, 'slot_index' => 1, 'outfit' => [...$item['outfit'], ...$outfit]]]])->json('data.rejected.0.errors') ?? []);
@@ -1028,9 +1029,10 @@ class ChannelPlanTest extends TestCase
             $this->assertSame('one_shoe', $job['batch']['outfit_mode']);
             $this->assertSame('', $job['batch']['text'], 'Worker phối đồ không in chữ');
             $this->assertSame($p->id, $job['product']['id']);
-            $seen[$job['batch']['outfit_index']] = [$job['batch']['look_tag'], $job['batch']['look_label']];
+            $seen[$idx = $job['batch']['outfit_index']] = [$job['batch']['look_tag'], $job['batch']['look_label']];
             $this->withToken($token)->post("/api/v1/worker-jobs/{$job['id']}", ['status' => 'completed',
-                'image' => UploadedFile::fake()->image("o{$i}.png", 30, 40), 'outfit_id' => 9000 + $i, 'outfit_title' => "Outfit {$i}"],
+                'image' => UploadedFile::fake()->image("o{$i}.png", 30, 40), 'outfit_id' => 9000 + $i,
+                'outfit_title' => "Áo look {$idx} + chân váy mini + giày búp bê trắng"],
                 ['Accept' => 'application/json'])->assertOk();
         }
         ksort($seen);
@@ -1048,6 +1050,10 @@ class ChannelPlanTest extends TestCase
         $this->withToken($this->contentToken)->post("/api/v1/worker-jobs/{$content['id']}", ['status' => 'completed',
             'files' => array_map(fn ($k) => UploadedFile::fake()->image("s{$k}.jpg", 30, 40), range(1, 5))], ['Accept' => 'application/json'])->assertOk();
         $this->assertSame(5, $post->fresh()->images()->count());
+        // Caption liệt kê cách phối từng ảnh (2026-12-11), bỏ phần giày gốc, chèn trước đoạn cuối (câu kêu gọi)
+        $this->assertSame("1 đôi mà 4 gu khác nhau nè\n\nCách phối:\n01 Tiểu thư: Áo look 1 + chân váy mini\n"
+            ."02 Sang chảnh: Áo look 2 + chân váy mini\n03 Trẻ trung: Áo look 3 + chân váy mini\n04 Năng động: Áo look 4 + chân váy mini"
+            ."\n\nBạn hợp gu nào? Comment cho shop biết nhé", $post->fresh()->content);
     }
 
     public function test_only_ready_post_samples_are_usable(): void

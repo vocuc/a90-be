@@ -182,6 +182,30 @@ class ContentJobService
     }
 
     /**
+     * Bài "1 đôi – nhiều cách phối" (2026-12-11): chèn khối "Cách phối" (nhãn + tên outfit từng ảnh, bỏ phần giày gốc) vào
+     * nội dung bài khi dựng xong (App\Support\StylingCaption). Dựng lại thì thay khối cũ.
+     *
+     * @param  \Illuminate\Support\Collection<int, SocialPostImage>  $images  ảnh outfit theo thứ tự (không gồm bìa)
+     */
+    private function addStylingCaption(SocialPost $post, \Illuminate\Support\Collection $images): void
+    {
+        $batch = $post->imageBatch()->first(['id', 'outfit_mode', 'outfit_labels']);
+        if ($batch?->outfit_mode !== \App\Models\ImageBatch::OUTFIT_MODE_ONE_SHOE) {
+            return;
+        }
+        $labels = array_values($batch->outfit_labels ?? []);
+        $images->loadMissing('output.generation');
+        $looks = $images->values()->map(fn (SocialPostImage $i, int $k) => [
+            'label' => $labels[$k] ?? null, 'title' => $i->output?->generation?->outfit_title,
+        ])->all();
+        $content = \App\Support\StylingCaption::apply((string) $post->content, \App\Support\StylingCaption::block($looks));
+        if ($content !== (string) $post->content) {
+            $post->content = $content;
+            $post->save();
+        }
+    }
+
+    /**
      * Bìa theo mẫu bìa (bản chụp social_posts.cover). Nền: ảnh chủ shop / lệnh chọn; bài lô "Outfit - theo sản phẩm" /
      * "Chọn giày theo Gu" thì A51 chọn như cũ (ảnh lịch sử tạo ảnh của sản phẩm đầu). {n} = số slide sau bìa.
      */
@@ -287,6 +311,7 @@ class ContentJobService
             $job->update(['status' => ContentJob::COMPLETED, 'finished_at' => now(), 'error_code' => null, 'error_message' => null]);
 
             $post = SocialPost::query()->lockForUpdate()->findOrFail($job->social_post_id);
+            $this->addStylingCaption($post, $images);
             if ($post->status === SocialPostStatus::Generating) {
                 if ($post->platforms) {
                     $post->syncStatus();
