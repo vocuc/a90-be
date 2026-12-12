@@ -119,6 +119,8 @@ class GenerationFinalizer
         $generation->failed_count = max(0, $generation->failed_count - 1);
         $generation->success_count++;
         $this->settle($generation);
+        // Ảnh lỗi thành ảnh xong: lô kho lỗi có thể về kho
+        GenerationOutputFinished::dispatch($output->id);
     }
 
     private function settle(Generation $generation): void

@@ -16,7 +16,7 @@ use Illuminate\Support\Str;
 /**
  * Kho nguyên liệu (a90-fe note/kho-nguyen-lieu.txt, chốt 2026-12-08): mỗi sản phẩm x kênh đang hoạt động giữ sẵn K lô tự
  * động (K = KHO_SO_LO trong .env worker tạo ảnh). Worker rảnh gọi fill -> tạo 1 lô cho cặp thiếu nhiều nhất; đủ thì thôi.
- * Bài unboxing lúc duyệt kỳ lấy lô ready (take), lô đã dùng không dùng lại. Lô có ảnh lỗi ra khỏi kho vĩnh viễn.
+ * Bài unboxing lúc duyệt kỳ lấy lô ready (take), lô đã dùng không dùng lại. Lô có ảnh lỗi ra khỏi kho tới khi tạo lại xong hết ảnh lỗi.
  */
 class StockBatchService
 {
@@ -128,12 +128,16 @@ class StockBatchService
         }
     }
 
-    /** Lô kho waiting: có ảnh lỗi -> failed; mọi ảnh xong -> ready. Trạng thái khác không đổi. */
+    /**
+     * Lô kho waiting / failed: có ảnh lỗi -> failed; mọi ảnh xong -> ready (lô lỗi chủ shop tạo lại hết ảnh lỗi thì về
+     * kho, người dùng chốt 2026-12-12). Lô failed đang tạo lại vẫn failed (vẽ như lô thường, chưa tính vào kho).
+     * Trạng thái khác không đổi.
+     */
     public function refresh(int $batchId): void
     {
         DB::transaction(function () use ($batchId) {
             $batch = ImageBatch::query()->lockForUpdate()->find($batchId);
-            if (! $batch || $batch->stock_state !== ImageBatch::STOCK_WAITING) {
+            if (! $batch || ! in_array($batch->stock_state, [ImageBatch::STOCK_WAITING, ImageBatch::STOCK_FAILED], true)) {
                 return;
             }
             $statuses = DB::table('image_batch_images')

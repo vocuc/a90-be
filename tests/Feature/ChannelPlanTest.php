@@ -1241,6 +1241,21 @@ class ChannelPlanTest extends TestCase
         $fill()->assertCreated();
         $fill()->assertNoContent();
 
+        // Chủ shop tạo lại ảnh lỗi: đang vẽ vẫn failed, xong hết thì lô về kho (ready)
+        $failedImage = \App\Models\ImageBatch::query()->findOrFail($next)->images()
+            ->whereHas('output', fn ($q) => $q->where('status', \App\Enums\OutputStatus::Failed))->firstOrFail();
+        $this->actingAs($this->shop)->postJson("/api/v1/image-batches/{$next}/images/{$failedImage->id}/regenerate", ['idempotency_key' => 'stock-retry'])
+            ->assertStatus(202);
+        $this->app['auth']->forgetGuards();
+        $this->assertSame(\App\Models\ImageBatch::STOCK_FAILED, \App\Models\ImageBatch::query()->find($next)->stock_state);
+        $retryOutput = $failedImage->refresh()->output_id;
+        $job = \App\Models\ImageJob::query()->where('generation_output_id', $retryOutput)->value('id');
+        do {
+            $claimed = $this->withToken($imageToken)->getJson('/api/v1/worker-jobs')->assertOk()->json('data.id');
+            $this->completeJob($imageToken, $claimed)->assertOk();
+        } while ($claimed !== $job);
+        $this->assertSame(\App\Models\ImageBatch::STOCK_READY, \App\Models\ImageBatch::query()->find($next)->stock_state);
+
         // Làm lại bài (cùng sản phẩm): chỉ viết lại nội dung, giữ lô, bài vẫn sẵn sàng đăng
         $this->actingAs($this->shop)->postJson("/api/v1/creator/channel-posts/{$post->id}/redo")->assertOk();
         $this->app['auth']->forgetGuards();
