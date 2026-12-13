@@ -25,8 +25,10 @@ class ClaudeShippingOrderReader implements ShippingOrderReader
         - Chỉ lấy thông tin NGƯỜI NHẬN (người mua), không lấy thông tin người bán.
         - Thông tin xuất hiện nhiều lần hoặc được sửa lại: lấy bản mới nhất.
         - to_phone: chỉ gồm chữ số, đổi +84 thành 0.
-        - Địa chỉ: tách street (số nhà, tên đường, thôn/xóm/ấp, toà nhà), ward (phường/xã), district (quận/huyện,
+        - Địa chỉ: tách street (số nhà, tên đường, thôn/xóm/ấp, toà nhà, địa danh
+          làm mốc như "gần chợ..."), ward (phường/xã), district (quận/huyện,
           null nếu địa chỉ không có), province (tỉnh/thành phố). raw_address là địa chỉ nguyên văn như trong ảnh.
+          Không bỏ sót chữ nào của địa chỉ: phần không rõ thuộc cấp nào thì để trong street.
         - cod_amount: tiền hàng người mua phải trả khi nhận hàng, đơn vị VND, số nguyên ("350k" = 350000,
           "1tr2" = 1200000). KHÔNG cộng phí ship / phí vận chuyển: nếu chat ghi tổng đã gồm ship (vd. "300k + 30k ship
           = 330k") thì chỉ lấy tiền hàng (300000). Nếu chat ghi đã chuyển khoản / không thu tiền thì 0.

@@ -6,6 +6,7 @@ use App\Jobs\ReadShippingOrderImages;
 use App\Models\ShippingOrder;
 use App\Models\User;
 use App\Services\Shipping\GhnCatalog;
+use App\Services\Shipping\ShippingAddressResolver;
 use App\Services\Shipping\ShippingOrderReader;
 use App\Services\Shipping\ShippingOrderService;
 use Illuminate\Http\Client\Request;
@@ -25,9 +26,25 @@ class ShippingOrderTest extends TestCase
     /** @var array<int, array> ảnh AI giả đã nhận */
     private array $aiCalls = [];
 
+    /** Kết quả tra địa chỉ giả (null = không xác định được). */
+    private ?array $resolved = null;
+
+    /** @var array<int, array> địa chỉ đã đem đi tra */
+    private array $resolveCalls = [];
+
     protected function setUp(): void
     {
         parent::setUp();
+
+        $this->app->instance(ShippingAddressResolver::class, new class($this) implements ShippingAddressResolver
+        {
+            public function __construct(private ShippingOrderTest $test) {}
+
+            public function resolve(GhnCatalog $catalog, string $addressType, array $address): ?array
+            {
+                return $this->test->fakeResolve($address);
+            }
+        });
 
         $this->app->instance(ShippingOrderReader::class, new class($this) implements ShippingOrderReader
         {
@@ -77,6 +94,13 @@ class ShippingOrderTest extends TestCase
         $this->aiCalls[] = $images;
 
         return $this->aiResult;
+    }
+
+    public function fakeResolve(array $address): ?array
+    {
+        $this->resolveCalls[] = $address;
+
+        return $this->resolved;
     }
 
     // ---- Helpers ----
@@ -197,6 +221,55 @@ class ShippingOrderTest extends TestCase
         $this->assertNull($data['to_district_id']);
         $this->assertNull($data['to_ward_code']);
         $this->assertEqualsCanonicalizing(['to_district_id', 'to_ward_code'], $data['low_confidence_fields']);
+    }
+
+    public function test_address_type_switches_to_what_the_customer_wrote(): void
+    {
+        $user = $this->connectedCreator();
+
+        $this->aiResult = $this->aiOrder(['ward' => 'P. Sài Gòn', 'district' => null, 'low_confidence_fields' => []]);
+        $this->parse($user, 'old')->assertCreated()->assertJson(['data' => [
+            'address_type' => 'new',
+            'to_province_id' => 1000001,
+            'to_ward_code' => '1003001',
+            'low_confidence_fields' => ['to_province_id', 'to_ward_code'],
+        ]]);
+
+        $this->aiResult = $this->aiOrder(['low_confidence_fields' => []]);
+        $this->parse($user, 'new')->assertCreated()->assertJson(['data' => [
+            'address_type' => 'old',
+            'to_district_id' => 1442,
+            'to_ward_code' => '20101',
+            'low_confidence_fields' => ['to_province_id', 'to_district_id', 'to_ward_code'],
+        ]]);
+        $this->assertSame([], $this->resolveCalls);
+    }
+
+    public function test_unclear_address_is_looked_up_and_flagged(): void
+    {
+        $this->aiResult = $this->aiOrder(['ward' => null, 'district' => null, 'province' => null,
+            'raw_address' => 'gần chợ Bến Thành', 'low_confidence_fields' => []]);
+        $this->resolved = ['address_type' => 'old', 'street' => 'gần chợ', 'province' => ['id' => 202, 'name' => 'Hồ Chí Minh'],
+            'district' => ['id' => 1442, 'name' => 'Quận 1'], 'ward' => ['code' => '20102', 'name' => 'Phường Bến Thành']];
+
+        $this->parse($this->connectedCreator())->assertCreated()->assertJson(['data' => [
+            'to_province_id' => 202,
+            'to_district_id' => 1442,
+            'to_ward_code' => '20102',
+            'to_address' => 'gần chợ',
+            'low_confidence_fields' => ['to_province_id', 'to_district_id', 'to_ward_code'],
+        ]]);
+        $this->assertSame('gần chợ Bến Thành', $this->resolveCalls[0]['raw_address']);
+    }
+
+    public function test_lookup_with_fewer_levels_keeps_the_name_match(): void
+    {
+        $this->aiResult = $this->aiOrder(['ward' => 'Phường lạ']);
+        $this->resolved = ['address_type' => 'old', 'street' => null, 'province' => ['id' => 201, 'name' => 'Hà Nội'], 'district' => null, 'ward' => null];
+
+        $this->parse($this->connectedCreator())->assertCreated()->assertJson(['data' => [
+            'to_province_id' => 202, 'to_district_id' => 1442, 'to_ward_code' => null,
+        ]]);
     }
 
     public function test_parse_still_creates_empty_draft_when_ai_fails(): void

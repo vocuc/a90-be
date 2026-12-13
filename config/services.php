@@ -45,6 +45,8 @@ return [
     'anthropic' => [
         'api_key' => env('ANTHROPIC_API_KEY'),
         'shipping_model' => env('ANTHROPIC_SHIPPING_MODEL', 'claude-haiku-5-5'),
+        // Tra địa chỉ khó (có tìm kiếm web)
+        'shipping_address_model' => env('ANTHROPIC_SHIPPING_ADDRESS_MODEL', 'claude-haiku-5-5'),
         // AI viết tiêu đề / nội dung / hashtag bài đăng
         'social_model' => env('ANTHROPIC_SOCIAL_MODEL', 'claude-haiku-5-5'),
         'timeout' => 60,

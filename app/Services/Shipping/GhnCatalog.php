@@ -90,20 +90,27 @@ class GhnCatalog
 
     private function find(array $items, ?string $text): ?array
     {
-        $needle = self::normalize($text);
+        $needle = str_replace(' ', '', self::normalize($text));
         if ($needle === '') {
             return null;
         }
 
         $matches = array_values(array_filter($items, function ($item) use ($needle) {
             foreach ([$item['name'], ...$item['aliases']] as $name) {
-                if (self::normalize($name) === $needle) {
+                // Bỏ qua khoảng trắng: "Daklak" = "Đắk Lắk"
+                if (str_replace(' ', '', self::normalize($name)) === $needle) {
                     return true;
                 }
             }
 
             return false;
         }));
+
+        // Trùng tên sau khi bỏ dấu / tiền tố ("Huyện Cao Lãnh" và "Thành phố Cao Lãnh"): lấy mục ghi đúng y như khách
+        if (count($matches) > 1) {
+            $exact = Str::lower(Str::squish((string) $text));
+            $matches = array_values(array_filter($matches, fn ($item) => Str::lower($item['name']) === $exact));
+        }
 
         return count($matches) === 1 ? $matches[0] : null;
     }

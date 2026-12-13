@@ -16,8 +16,8 @@ class ReadShippingOrderImages implements ShouldQueue
 
     public int $tries = 2;
 
-    // Claude đọc 10 ảnh mất tới ~1 phút, cộng thời gian khớp danh mục GHN
-    public int $timeout = 180;
+    // Claude đọc 10 ảnh mất tới ~1 phút (thử lại 1 lần), tra địa chỉ khó tối đa 80 giây, cộng thời gian gọi danh mục GHN
+    public int $timeout = 240;
 
     public function __construct(public int $orderId) {}
 

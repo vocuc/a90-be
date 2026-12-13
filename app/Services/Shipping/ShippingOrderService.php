@@ -17,7 +17,8 @@ use Illuminate\Validation\ValidationException;
 
 /**
  * Tạo đơn GHN từ ảnh (note/tao-don-ghn-tu-anh.txt ở repo frontend):
- * tải ảnh -> (job chạy ngầm) AI đọc -> khớp địa chỉ với danh mục GHN -> đơn nháp -> người dùng sửa -> gửi GHN.
+ * tải ảnh -> (job chạy ngầm) AI đọc -> khớp địa chỉ với danh mục GHN (không khớp chắc chắn thì AI tra
+ * thêm trên web) -> đơn nháp -> người dùng sửa -> gửi GHN.
  */
 class ShippingOrderService
 {
@@ -29,7 +30,7 @@ class ShippingOrderService
 
     private const MIME_TYPES = ['webp' => 'image/webp', 'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'png' => 'image/png'];
 
-    public function __construct(private MediaStorage $media, private ShippingOrderReader $reader) {}
+    public function __construct(private MediaStorage $media, private ShippingOrderReader $reader, private ShippingAddressResolver $addresses) {}
 
     public function ghn(User $user): GhnClient
     {
@@ -224,36 +225,26 @@ class ShippingOrderService
         $paths->each(fn ($path) => $this->media->delete($path));
     }
 
-    /** Kết quả AI -> các cột của đơn nháp; phần địa chỉ AI đọc được nhưng không khớp danh mục -> tô vàng. */
+    /**
+     * Kết quả AI -> các cột của đơn nháp. Phần địa chỉ không khớp danh mục, phải tra thêm hoặc phải đổi loại
+     * địa chỉ cũ / mới -> tô vàng.
+     */
     private function draftFields(GhnCatalog $catalog, string $addressType, array $ai): array
     {
-        $low = [];
+        ['match' => $match, 'check' => $low] = $this->locate($catalog, $addressType, $ai);
+        $addressType = $match['address_type'];
+
         foreach ($ai['low_confidence_fields'] ?? [] as $field) {
             $low = [...$low, ...($field === 'address' ? $this->locationFields($addressType, withStreet: true) : [$field])];
-        }
-
-        $match = ['province' => null, 'district' => null, 'ward' => null];
-        $hasLocation = filled($ai['province'] ?? null) || filled($ai['ward'] ?? null);
-        if ($hasLocation) {
-            try {
-                $match = $catalog->match($addressType, $ai['province'] ?? null, $ai['district'] ?? null, $ai['ward'] ?? null);
-            } catch (GhnException $e) {
-                Log::warning('GHN catalog match failed', ['message' => $e->getMessage()]);
-            }
-            $levels = ['to_province_id' => 'province', 'to_district_id' => 'district', 'to_ward_code' => 'ward'];
-            foreach ($this->locationFields($addressType) as $field) {
-                if (! $match[$levels[$field]]) {
-                    $low[] = $field;
-                }
-            }
         }
 
         $cod = $ai['cod_amount'] ?? null;
 
         return [
+            'address_type' => $addressType,
             'to_name' => self::clean($ai['to_name'] ?? null, 255),
             'to_phone' => self::phone($ai['to_phone'] ?? null),
-            'to_address' => self::clean($ai['street'] ?? null, 500),
+            'to_address' => self::clean(($match['street'] ?? null) ?: ($ai['street'] ?? null), 500),
             'to_province_id' => $match['province']['id'] ?? null,
             'to_province_name' => $match['province']['name'] ?? null,
             'to_district_id' => $match['district']['id'] ?? null,
@@ -265,6 +256,55 @@ class ShippingOrderService
             'note' => self::clean($ai['note'] ?? null, 2000),
             'low_confidence_fields' => array_values(array_unique(array_intersect($low, ShippingOrder::AI_FIELDS))),
         ];
+    }
+
+    /**
+     * Địa chỉ AI đọc được -> tỉnh / quận / phường của GHN. Khách ghi kiểu nào (có quận = cũ, không quận = mới) thì
+     * theo kiểu đó, kể cả khi người dùng chọn loại kia. Không khớp đủ các cấp hoặc AI đọc không chắc -> tra thêm.
+     *
+     * @return array{match: array{address_type: string, province: ?array, district: ?array, ward: ?array}, check: string[]} check: các trường cần tô vàng
+     */
+    private function locate(GhnCatalog $catalog, string $addressType, array $ai): array
+    {
+        $chosen = ['address_type' => $addressType, 'province' => null, 'district' => null, 'ward' => null];
+        $address = array_filter(array_intersect_key($ai, array_flip(['street', 'ward', 'district', 'province', 'raw_address'])), filled(...));
+        if (! $address) {
+            return ['match' => $chosen, 'check' => []];
+        }
+
+        try {
+            $match = fn (string $type) => ['address_type' => $type]
+                + $catalog->match($type, $address['province'] ?? null, $address['district'] ?? null, $address['ward'] ?? null);
+
+            $writtenType = isset($address['district']) ? ShippingOrder::ADDRESS_OLD : ShippingOrder::ADDRESS_NEW;
+            $written = $match($writtenType);
+            $complete = $written['ward'] !== null;
+            if ($complete && ! in_array('address', $ai['low_confidence_fields'] ?? [], true)) {
+                return ['match' => $written, 'check' => $writtenType === $addressType ? [] : $this->locationFields($writtenType)];
+            }
+            $chosen = $complete || $writtenType === $addressType ? $written : $match($addressType);
+        } catch (GhnException $e) {
+            Log::warning('GHN catalog match failed', ['message' => $e->getMessage()]);
+
+            return ['match' => $chosen, 'check' => $this->locationFields($addressType)];
+        }
+
+        $resolved = $this->addresses->resolve($catalog, $addressType, $address);
+
+        // Có phường là đủ địa chỉ; tra thêm mà ra ít cấp hơn thì giữ kết quả khớp tên
+        $levels = fn (array $m) => $m['ward'] ? 3 : count(array_filter([$m['province'], $m['district']]));
+
+        if ($resolved && $levels($resolved) >= $levels($chosen)) {
+            return ['match' => $resolved, 'check' => $this->locationFields($resolved['address_type'])];
+        }
+
+        // Giữ kết quả khớp tên: tô vàng cấp còn thiếu; khách ghi có quận mà chỉ khớp được loại mới thì tô hết
+        $fields = $this->locationFields($chosen['address_type']);
+        $columns = ['to_province_id' => 'province', 'to_district_id' => 'district', 'to_ward_code' => 'ward'];
+
+        return ['match' => $chosen, 'check' => $chosen['ward'] && $chosen['address_type'] !== $writtenType
+            ? $fields
+            : array_filter($fields, fn ($field) => ! $chosen[$columns[$field]])];
     }
 
     /** @return string[] */

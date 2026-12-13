@@ -2,7 +2,9 @@
 
 namespace App\Providers;
 
+use App\Services\Shipping\ClaudeShippingAddressResolver;
 use App\Services\Shipping\ClaudeShippingOrderReader;
+use App\Services\Shipping\ShippingAddressResolver;
 use App\Services\Shipping\ShippingOrderReader;
 use App\Services\Social\ClaudeSocialContentWriter;
 use App\Services\Social\SocialContentWriter;
@@ -20,6 +22,7 @@ class AppServiceProvider extends ServiceProvider
     {
         // Tạo đơn GHN từ ảnh: AI đọc ảnh gọi thẳng Claude API (test thay bằng bản giả)
         $this->app->bind(ShippingOrderReader::class, ClaudeShippingOrderReader::class);
+        $this->app->bind(ShippingAddressResolver::class, ClaudeShippingAddressResolver::class);
         // AI viết nội dung bài đăng: gọi thẳng Claude API (test thay bằng bản giả)
         $this->app->bind(SocialContentWriter::class, ClaudeSocialContentWriter::class);
     }
