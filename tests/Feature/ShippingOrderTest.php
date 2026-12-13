@@ -32,6 +32,12 @@ class ShippingOrderTest extends TestCase
     /** @var array<int, array> địa chỉ đã đem đi tra */
     private array $resolveCalls = [];
 
+    /** Trạng thái GHN giả trả về cho đơn. */
+    private string $ghnStatus = 'delivering';
+
+    /** GHN giả từ chối đổi tiền thu hộ. */
+    private bool $codRejected = false;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -80,7 +86,19 @@ class ShippingOrderTest extends TestCase
             ]]),
             self::GHN.'v2/shipping-order/detail*' => fn (Request $r) => str_contains($r->url(), 'BAD')
                 ? Http::response(['code' => 400, 'message' => 'Không tìm thấy đơn'], 400)
-                : Http::response(['code' => 200, 'data' => ['status' => 'delivering']]),
+                : Http::response(['code' => 200, 'data' => ['status' => $this->ghnStatus, 'leadtime' => '2026-10-25T16:59:59Z']]),
+            self::GHN.'v2/shipping-order/soc*' => Http::response(['code' => 200, 'data' => ['detail' => ['main_service' => 41000, 'total' => 41000]]]),
+            self::GHN.'v2/shipping-order/update' => fn (Request $r) => ($r['to_phone'] ?? null) === '0999999999'
+                ? Http::response(['code' => 400, 'message' => 'Số điện thoại không hợp lệ'], 400)
+                : Http::response(['code' => 200, 'data' => null]),
+            self::GHN.'v2/shipping-order/updateCOD' => fn () => $this->codRejected
+                ? Http::response(['code' => 400, 'message' => 'Lỗi gọi API: corev2_tenant_order_update - Đơn hàng không cho phép đổi COD'], 400)
+                : Http::response(['code' => 200, 'data' => null]),
+            self::GHN.'v2/switch-status/cancel' => fn (Request $r) => Http::response(['code' => 200, 'data' => [
+                str_contains($r['order_codes'][0], 'LATE')
+                    ? ['order_code' => $r['order_codes'][0], 'result' => false, 'message' => 'Không được phép cập nhật picked => cancel']
+                    : ['order_code' => $r['order_codes'][0], 'result' => true, 'message' => 'OK'],
+            ]]),
             self::GHN.'v2/shipping-order/create' => fn (Request $r) => $r['to_phone'] === '0999999999'
                 ? Http::response(['code' => 400, 'message' => 'Số điện thoại không hợp lệ', 'code_message' => 'PHONE_INVALID'], 400)
                 : Http::response(['code' => 200, 'data' => [
@@ -392,6 +410,7 @@ class ShippingOrderTest extends TestCase
                 'status' => 'submitted',
                 'payment_type_id' => 2,
                 'ghn_order_code' => 'GHN123',
+                'ghn_status' => 'ready_to_pick',
                 'shipping_fee' => 33000,
             ]]);
 
@@ -520,6 +539,141 @@ class ShippingOrderTest extends TestCase
     {
         $this->actingAs($this->creator())->postJson('/api/v1/creator/shipping-orders/sync-statuses')
             ->assertStatus(400)->assertJsonPath('code', 'GHN_SETTINGS_REQUIRED');
+    }
+
+    // ---- Sửa / huỷ đơn đã gửi GHN ----
+
+    private function waitingOrder(User $user, string $ghnCode = 'WAIT'): ShippingOrder
+    {
+        $this->ghnStatus = 'ready_to_pick';
+
+        return $this->submittedOrder($user, $ghnCode, extra: [
+            'to_name' => 'A', 'to_phone' => '0912345678', 'to_address' => '12 Lê Lợi',
+            'to_province_id' => 202, 'to_province_name' => 'Hồ Chí Minh',
+            'to_district_id' => 1442, 'to_district_name' => 'Quận 1',
+            'to_ward_code' => '20101', 'to_ward_name' => 'Phường Bến Nghé',
+            'cod_amount' => 350000, 'note' => 'Gọi trước', 'payment_type_id' => 2, 'shipping_fee' => 33000,
+        ]);
+    }
+
+    /** @return array<int, array> nội dung các request đã gửi tới đường dẫn GHN này */
+    private function ghnBodies(string $path): array
+    {
+        return Http::recorded(fn (Request $r) => str_ends_with($r->url(), $path))->map(fn ($pair) => $pair[0]->data())->values()->all();
+    }
+
+    public function test_edit_submitted_order_sends_only_changes_to_ghn(): void
+    {
+        $user = $this->connectedCreator();
+        $order = $this->waitingOrder($user);
+
+        $this->actingAs($user)->putJson("/api/v1/creator/shipping-orders/{$order->id}/ghn", ['to_name' => 'B', 'note' => null, 'cod_amount' => 400000])
+            ->assertOk()->assertJson(['data' => [
+                'status' => 'submitted', 'ghn_status' => 'ready_to_pick', 'to_name' => 'B', 'note' => null,
+                'cod_amount' => 400000, 'shipping_fee' => 41000,
+            ]]);
+
+        $this->assertSame([['order_code' => 'WAIT', 'to_name' => 'B', 'note' => '']], $this->ghnBodies('shipping-order/update'));
+        $this->assertSame([['order_code' => 'WAIT', 'cod_amount' => 400000]], $this->ghnBodies('shipping-order/updateCOD'));
+    }
+
+    public function test_edit_submitted_order_address_sends_the_whole_address(): void
+    {
+        $user = $this->connectedCreator();
+        $order = $this->waitingOrder($user);
+        $url = "/api/v1/creator/shipping-orders/{$order->id}/ghn";
+
+        $this->actingAs($user)->putJson($url, ['to_ward_code' => '20102'])->assertOk();
+        $this->putJson($url, ['address_type' => 'new', 'to_province_id' => 1000001, 'to_ward_code' => '1003001'])->assertOk();
+
+        [$ward, $new] = $this->ghnBodies('shipping-order/update');
+        $this->assertEquals([
+            'order_code' => 'WAIT', 'to_address' => '12 Lê Lợi, Phường Bến Thành, Quận 1, Hồ Chí Minh', 'is_new_to_address' => false,
+            'to_province_name' => 'Hồ Chí Minh', 'to_district_name' => 'Quận 1', 'to_ward_name' => 'Phường Bến Thành',
+            'to_district_id' => 1442, 'to_ward_code' => '20102',
+        ], $ward);
+        $this->assertEquals([
+            'order_code' => 'WAIT', 'to_address' => '12 Lê Lợi, Phường Sài Gòn, Hồ Chí Minh', 'is_new_to_address' => true,
+            'to_province_name' => 'Hồ Chí Minh', 'to_district_name' => '', 'to_ward_name' => 'Phường Sài Gòn',
+        ], $new);
+        $this->assertSame([], $this->ghnBodies('shipping-order/updateCOD'));
+    }
+
+    public function test_edit_submitted_order_rejected_by_ghn_changes_nothing(): void
+    {
+        $user = $this->connectedCreator();
+        $order = $this->waitingOrder($user);
+        $url = "/api/v1/creator/shipping-orders/{$order->id}/ghn";
+
+        $this->actingAs($user)->putJson($url, ['to_phone' => '0999999999', 'cod_amount' => 1])
+            ->assertStatus(422)->assertJson(['code' => 'GHN_ERROR', 'message' => 'Số điện thoại không hợp lệ']);
+        $this->putJson($url, ['to_name' => null])->assertStatus(422)->assertJsonValidationErrors('to_name');
+        $this->putJson($url, ['payment_type_id' => null])->assertStatus(422)->assertJsonValidationErrors('payment_type_id');
+
+        $fresh = $order->fresh();
+        $this->assertSame(['A', '0912345678', 350000, 'submitted'], [$fresh->to_name, $fresh->to_phone, $fresh->cod_amount, $fresh->status->value]);
+        $this->assertSame([], $this->ghnBodies('shipping-order/updateCOD'));
+    }
+
+    public function test_edit_submitted_order_keeps_old_cod_when_ghn_rejects_only_cod(): void
+    {
+        $user = $this->connectedCreator();
+        $order = $this->waitingOrder($user);
+        $this->codRejected = true;
+
+        $this->actingAs($user)->putJson("/api/v1/creator/shipping-orders/{$order->id}/ghn", ['to_name' => 'B', 'cod_amount' => 1])
+            ->assertStatus(422)->assertJson(['code' => 'GHN_COD_NOT_UPDATED',
+                'message' => 'Đã cập nhật các thông tin khác, riêng tiền thu hộ chưa đổi được: Đơn hàng không cho phép đổi COD']);
+
+        $this->assertSame(['B', 350000], [$order->fresh()->to_name, $order->fresh()->cod_amount]);
+    }
+
+    public function test_cancel_submitted_order(): void
+    {
+        $user = $this->connectedCreator();
+        $order = $this->waitingOrder($user);
+        $url = "/api/v1/creator/shipping-orders/{$order->id}/cancel";
+
+        $this->actingAs($user)->postJson($url)->assertStatus(422)->assertJsonValidationErrors('reason_code');
+        $this->postJson($url, ['reason_code' => 'GHN-CO003'])
+            ->assertOk()->assertJson(['data' => ['status' => 'submitted', 'ghn_status' => 'cancel']]);
+        $this->assertSame([['order_codes' => ['WAIT'], 'reason_code' => 'GHN-CO003']], $this->ghnBodies('switch-status/cancel'));
+
+        // Đã huỷ sẵn bên GHN: không gọi huỷ lần nữa
+        $this->ghnStatus = 'cancel';
+        $this->postJson($url, ['reason_code' => 'GHN-CO003'])->assertOk();
+        $this->assertCount(1, $this->ghnBodies('switch-status/cancel'));
+    }
+
+    public function test_cancel_refused_by_ghn_keeps_the_order(): void
+    {
+        $user = $this->connectedCreator();
+        $order = $this->waitingOrder($user, 'LATE');
+
+        $this->actingAs($user)->postJson("/api/v1/creator/shipping-orders/{$order->id}/cancel", ['reason_code' => 'GHN-CO001'])
+            ->assertStatus(422)->assertJson(['code' => 'GHN_ERROR', 'message' => 'Không được phép cập nhật picked => cancel']);
+        $this->assertSame('ready_to_pick', $order->fresh()->ghn_status);
+    }
+
+    public function test_edit_and_cancel_only_while_waiting_for_pickup(): void
+    {
+        $user = $this->connectedCreator();
+        $order = $this->waitingOrder($user);
+        $draft = $this->submittedOrder($user, 'DRAFT', extra: ['status' => 'draft']);
+        // a51 còn ghi chờ lấy hàng nhưng GHN đã tới lấy
+        $this->ghnStatus = 'picking';
+
+        $this->actingAs($user);
+        foreach ([$order, $draft] as $o) {
+            $this->putJson("/api/v1/creator/shipping-orders/{$o->id}/ghn", ['to_name' => 'B'])->assertStatus(409)->assertJsonPath('code', 'INVALID_STATE');
+            $this->postJson("/api/v1/creator/shipping-orders/{$o->id}/cancel", ['reason_code' => 'GHN-CO001'])->assertStatus(409);
+        }
+        $this->assertSame('picking', $order->fresh()->ghn_status);
+        $this->assertSame([], $this->ghnBodies('shipping-order/update'));
+        $this->assertSame([], $this->ghnBodies('switch-status/cancel'));
+
+        $this->actingAs($this->connectedCreator())
+            ->postJson("/api/v1/creator/shipping-orders/{$order->id}/cancel", ['reason_code' => 'GHN-CO001'])->assertNotFound();
     }
 
     // ---- Danh mục ----

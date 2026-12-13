@@ -96,6 +96,56 @@ class GhnClient
     }
 
     /**
+     * Sửa đơn đã tạo (POST v2/shipping-order/update): chỉ gửi các trường cần đổi. Tiền thu hộ phải đổi bằng
+     * updateCod, gửi ở đây GHN đòi OTP.
+     */
+    public function updateOrder(string $orderCode, array $changes): void
+    {
+        $this->call('post', 'v2/shipping-order/update', ['order_code' => $orderCode, ...$changes]);
+    }
+
+    /** Đổi tiền thu hộ (POST v2/shipping-order/updateCOD). */
+    public function updateCod(string $orderCode, int $codAmount): void
+    {
+        $this->call('post', 'v2/shipping-order/updateCOD', ['order_code' => $orderCode, 'cod_amount' => $codAmount]);
+    }
+
+    /** Huỷ đơn chưa lấy hàng (POST v2/switch-status/cancel). GHN trả 200 kèm result = false khi không cho huỷ. */
+    public function cancelOrder(string $orderCode, string $reasonCode): void
+    {
+        $data = $this->call('post', 'v2/switch-status/cancel', ['order_codes' => [$orderCode], 'reason_code' => $reasonCode]);
+
+        if (($data[0]['result'] ?? false) !== true) {
+            throw new GhnException($data[0]['message'] ?? 'GHN không cho huỷ đơn này.');
+        }
+    }
+
+    /** Trạng thái hiện tại của 1 đơn. */
+    public function currentStatus(string $orderCode): string
+    {
+        $result = $this->orderStatuses([$orderCode])[$orderCode];
+
+        return $result instanceof GhnException ? throw $result : $result;
+    }
+
+    /**
+     * Phí ship và ngày giao dự kiến hiện tại của đơn (đổi theo địa chỉ, khối lượng).
+     *
+     * @return array{total_fee: int|null, expected_delivery_time: string|null}
+     */
+    public function feeAndLeadtime(string $orderCode): array
+    {
+        $fee = $this->call('get', 'v2/shipping-order/soc', ['order_code' => $orderCode])['detail'] ?? null;
+        $detail = $this->call('get', 'v2/shipping-order/detail', ['order_code' => $orderCode]);
+
+        return [
+            // GHN bỏ trường total khi tổng phí bằng 0
+            'total_fee' => $fee === null ? null : (int) ($fee['total'] ?? 0),
+            'expected_delivery_time' => $detail['leadtime'] ?? null,
+        ];
+    }
+
+    /**
      * Trạng thái hiện tại của nhiều đơn (GET v2/shipping-order/detail): GHN chỉ nhận 1 mã mỗi lần nên gọi song song theo nhóm.
      *
      * @param  string[]  $orderCodes
@@ -147,8 +197,11 @@ class GhnClient
     {
         $body = $response->json();
         if (! $response->successful() || ($body['code'] ?? null) !== 200) {
+            $message = $body['message_display'] ?? $body['message'] ?? 'GHN không phản hồi, vui lòng thử lại sau.';
+
             throw new GhnException(
-                $body['message_display'] ?? $body['message'] ?? 'GHN không phản hồi, vui lòng thử lại sau.',
+                // "Lỗi gọi API: corev2_tenant_order_detail - Đơn hàng không tồn tại": chỉ phần sau dấu - là lời báo
+                preg_replace('/^Lỗi gọi API: \S+ - /u', '', $message),
                 $response->status(),
                 $body['code_message'] ?? null,
             );

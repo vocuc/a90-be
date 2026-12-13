@@ -64,7 +64,34 @@ class ShippingOrderController extends Controller
     public function update(Request $request, int $order): ShippingOrderResource
     {
         $order = $this->findOrder($request, $order);
-        $data = $request->validate([
+
+        return $this->resource($this->orders->update($request->user(), $order, $this->validateFields($request)));
+    }
+
+    /** Sửa đơn đã gửi GHN, chỉ khi còn chờ lấy hàng. Gửi trường nào sửa trường đó. */
+    public function updateSubmitted(Request $request, int $order): ShippingOrderResource
+    {
+        $order = $this->findOrder($request, $order);
+        $data = $this->validateFields($request, ['payment_type_id' => ['sometimes', 'required', Rule::in(ShippingOrder::PAYMENT_TYPES)]]);
+
+        return $this->resource($this->orders->updateSubmitted($request->user(), $order, $data));
+    }
+
+    /** Huỷ đơn đã gửi GHN, chỉ khi còn chờ lấy hàng. */
+    public function cancel(Request $request, int $order): ShippingOrderResource
+    {
+        $order = $this->findOrder($request, $order);
+        $data = $request->validate(
+            ['reason_code' => ['required', Rule::in(ShippingOrder::CANCEL_REASONS)]],
+            ['reason_code.*' => 'Vui lòng chọn lý do huỷ đơn.'],
+        );
+
+        return $this->resource($this->orders->cancel($request->user(), $order, $data['reason_code']));
+    }
+
+    private function validateFields(Request $request, array $rules = []): array
+    {
+        return $request->validate([
             'address_type' => ['sometimes', Rule::in(ShippingOrder::ADDRESS_TYPES)],
             'to_name' => ['sometimes', 'nullable', 'string', 'max:255'],
             'to_phone' => ['sometimes', 'nullable', 'string', 'regex:/^0\d{9,10}$/'],
@@ -78,14 +105,13 @@ class ShippingOrderController extends Controller
             'required_note' => ['sometimes', 'required', Rule::in(ShippingOrder::REQUIRED_NOTES)],
             'payment_type_id' => ['sometimes', 'nullable', Rule::in(ShippingOrder::PAYMENT_TYPES)],
             'note' => ['sometimes', 'nullable', 'string', 'max:2000'],
+            ...$rules,
         ], [
             'to_phone.regex' => 'Số điện thoại không hợp lệ (10-11 số, bắt đầu bằng 0).',
             'item_name.required' => 'Vui lòng nhập tên sản phẩm.',
             'cod_amount.max' => 'Tiền thu hộ tối đa 50.000.000đ.',
             'weight.max' => 'Khối lượng phải dưới 20kg.',
         ]);
-
-        return $this->resource($this->orders->update($request->user(), $order, $data));
     }
 
     /** Bước 5: gửi GHN, bắt buộc chọn ai trả ship (1 = shop, 2 = khách). */

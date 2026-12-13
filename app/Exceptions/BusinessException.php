@@ -55,6 +55,12 @@ class BusinessException extends RuntimeException
         return new self('GHN_ERROR', $message, 422);
     }
 
+    /** Sửa đơn đã gửi: GHN nhận các thông tin khác nhưng không cho đổi tiền thu hộ. */
+    public static function ghnCodNotUpdated(string $message): self
+    {
+        return new self('GHN_COD_NOT_UPDATED', "Đã cập nhật các thông tin khác, riêng tiền thu hộ chưa đổi được: {$message}", 422);
+    }
+
     public function render(): JsonResponse
     {
         return response()->json(array_filter([

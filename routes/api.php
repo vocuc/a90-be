@@ -201,6 +201,9 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
             Route::put('shipping-orders/{order}', [ShippingOrderController::class, 'update'])->whereNumber('order');
             Route::delete('shipping-orders/{order}', [ShippingOrderController::class, 'destroy'])->whereNumber('order');
             Route::post('shipping-orders/{order}/submit', [ShippingOrderController::class, 'submit'])->whereNumber('order');
+            // Đơn đã gửi GHN, còn chờ lấy hàng: sửa / huỷ ngay trên GHN
+            Route::put('shipping-orders/{order}/ghn', [ShippingOrderController::class, 'updateSubmitted'])->whereNumber('order');
+            Route::post('shipping-orders/{order}/cancel', [ShippingOrderController::class, 'cancel'])->whereNumber('order');
         });
 
         // Danh mục địa chỉ GHN (gọi bằng token GHN của shop, có cache)

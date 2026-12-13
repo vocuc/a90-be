@@ -130,7 +130,15 @@ class ShippingOrderService
     public function update(User $user, ShippingOrder $order, array $data): ShippingOrder
     {
         $this->ensureEditable($order);
+        $this->fillChanges($user, $order, $data);
+        $order->save();
 
+        return $order;
+    }
+
+    /** Điền các trường người dùng sửa vào đơn (chưa lưu). */
+    private function fillChanges(User $user, ShippingOrder $order, array $data): void
+    {
         $location = array_intersect_key($data, array_flip(['address_type', 'to_province_id', 'to_district_id', 'to_ward_code']));
         if ($location) {
             $data = [...$data, ...$this->resolveLocation($user, $order, $location)];
@@ -140,9 +148,6 @@ class ShippingOrderService
         $edited = array_keys($data);
         $order->fill($data);
         $order->low_confidence_fields = array_values(array_diff($order->low_confidence_fields ?? [], $edited));
-        $order->save();
-
-        return $order;
     }
 
     /** Bước 5: gửi đơn sang GHN. GHN từ chối -> đơn failed (sửa rồi gửi lại được) + 422 lời báo của GHN. */
@@ -164,11 +169,80 @@ class ShippingOrderService
         $order->update([
             'status' => ShippingOrderStatus::Submitted,
             'ghn_order_code' => $result['order_code'],
+            'ghn_status' => ShippingOrder::GHN_READY_TO_PICK,
             'shipping_fee' => $result['total_fee'],
             'expected_delivery_time' => $result['expected_delivery_time'],
             'error_message' => null,
             'submitted_at' => now(),
         ]);
+
+        return $order;
+    }
+
+    /**
+     * Sửa đơn đã gửi GHN còn chờ lấy hàng: gửi phần thay đổi sang GHN trước, GHN nhận thì mới lưu ở a51.
+     * Tiền thu hộ đổi bằng API riêng của GHN, nên có thể lưu được phần còn lại mà tiền thu hộ bị từ chối.
+     */
+    public function updateSubmitted(User $user, ShippingOrder $order, array $data): ShippingOrder
+    {
+        $ghn = $this->ghn($user);
+        $this->refreshStatus($ghn, $order);
+        $this->ensureReadyToPick($order);
+
+        $before = $this->payload($order);
+        $oldCod = $order->cod_amount;
+        $this->fillChanges($user, $order, $data);
+        $this->ensureComplete($order);
+        $changes = $this->changedPayload($before, $this->payload($order));
+        $newCod = (int) $order->cod_amount;
+
+        try {
+            if ($changes) {
+                $ghn->updateOrder($order->ghn_order_code, $changes);
+            }
+        } catch (GhnException $e) {
+            throw BusinessException::ghnError($e->getMessage());
+        }
+        // Lưu ngay phần GHN đã nhận, tiền thu hộ chờ lần gọi sau
+        $order->cod_amount = $oldCod;
+        $order->save();
+
+        $codError = null;
+        if ($newCod !== $oldCod) {
+            try {
+                $ghn->updateCod($order->ghn_order_code, $newCod);
+                $order->update(['cod_amount' => $newCod]);
+            } catch (GhnException $e) {
+                $codError = $e->getMessage();
+            }
+        }
+
+        if ($changes || $order->cod_amount !== $oldCod) {
+            $this->refreshFee($ghn, $order);
+        }
+        if ($codError !== null) {
+            throw $changes ? BusinessException::ghnCodNotUpdated($codError) : BusinessException::ghnError($codError);
+        }
+
+        return $order;
+    }
+
+    /** Huỷ đơn đã gửi GHN còn chờ lấy hàng. Đơn đã huỷ sẵn bên GHN thì chỉ cập nhật trạng thái ở a51. */
+    public function cancel(User $user, ShippingOrder $order, string $reasonCode): ShippingOrder
+    {
+        $ghn = $this->ghn($user);
+        $this->refreshStatus($ghn, $order);
+        if ($order->ghn_status === ShippingOrder::GHN_CANCELLED) {
+            return $order;
+        }
+        $this->ensureReadyToPick($order);
+
+        try {
+            $ghn->cancelOrder($order->ghn_order_code, $reasonCode);
+        } catch (GhnException $e) {
+            throw BusinessException::ghnError($e->getMessage());
+        }
+        $order->update(['ghn_status' => ShippingOrder::GHN_CANCELLED]);
 
         return $order;
     }
@@ -371,6 +445,43 @@ class ShippingOrderService
         }
     }
 
+    /** Hỏi GHN trạng thái mới nhất: trạng thái lưu ở a51 có thể đã cũ, shipper lấy hàng rồi. */
+    private function refreshStatus(GhnClient $ghn, ShippingOrder $order): void
+    {
+        if ($order->status !== ShippingOrderStatus::Submitted) {
+            throw BusinessException::invalidState('Đơn chưa được gửi sang GHN.');
+        }
+
+        try {
+            $order->update(['ghn_status' => $ghn->currentStatus($order->ghn_order_code)]);
+        } catch (GhnException $e) {
+            throw BusinessException::ghnError($e->getMessage());
+        }
+    }
+
+    private function ensureReadyToPick(ShippingOrder $order): void
+    {
+        if ($order->ghn_status !== ShippingOrder::GHN_READY_TO_PICK) {
+            throw BusinessException::invalidState('Đơn không còn ở trạng thái chờ lấy hàng nên không sửa / huỷ được nữa.');
+        }
+    }
+
+    /** Sửa đơn xong thì lấy lại phí ship, ngày giao. Không lấy được vẫn coi như đã sửa xong, giữ số cũ. */
+    private function refreshFee(GhnClient $ghn, ShippingOrder $order): void
+    {
+        try {
+            $result = $ghn->feeAndLeadtime($order->ghn_order_code);
+        } catch (GhnException $e) {
+            Log::warning('GHN fee refresh failed', ['order' => $order->id, 'message' => $e->getMessage()]);
+
+            return;
+        }
+        $order->update(array_filter([
+            'shipping_fee' => $result['total_fee'],
+            'expected_delivery_time' => $result['expected_delivery_time'],
+        ], fn ($value) => $value !== null));
+    }
+
     /** Thiếu trường bắt buộc -> 422 theo từng trường, chưa gọi GHN. */
     private function ensureComplete(ShippingOrder $order): void
     {
@@ -413,6 +524,28 @@ class ShippingOrderService
             'content' => $order->item_name,
             'items' => [['name' => $order->item_name, 'quantity' => 1, 'weight' => $order->weight]],
         ], fn ($value) => $value !== null && $value !== '');
+    }
+
+    /** Phần khác nhau giữa 2 payload, để gửi API sửa đơn của GHN (trường không gửi thì GHN giữ nguyên). */
+    private function changedPayload(array $before, array $after): array
+    {
+        // Tiền thu hộ đổi bằng API riêng
+        unset($before['cod_amount'], $after['cod_amount']);
+
+        $changes = array_filter($after, fn ($value, $key) => $value !== ($before[$key] ?? null), ARRAY_FILTER_USE_BOTH);
+
+        // Đổi địa chỉ thì gửi đủ cả cụm. Địa chỉ mới không có quận: gửi rỗng để GHN bỏ quận cũ
+        $address = ['to_address', 'is_new_to_address', 'to_province_name', 'to_district_name', 'to_ward_name', 'to_district_id', 'to_ward_code'];
+        if (array_intersect_key($changes, array_flip($address))) {
+            $changes = [...$changes, ...array_intersect_key($after, array_flip($address))];
+            $changes['to_district_name'] ??= '';
+        }
+        // payload() bỏ trường trống: người dùng xoá ghi chú thì phải gửi rỗng
+        if (isset($before['note']) && ! isset($after['note'])) {
+            $changes['note'] = '';
+        }
+
+        return $changes;
     }
 
     private static function clean(?string $value, int $max): ?string

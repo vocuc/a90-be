@@ -39,6 +39,14 @@ class ShippingOrder extends Model
     /** 1 = shop trả ship, 2 = khách trả ship. */
     public const PAYMENT_TYPES = [1, 2];
 
+    /** Trạng thái GHN: vừa tạo đơn, chờ lấy hàng. Chỉ lúc này a51 mới cho sửa / huỷ đơn đã gửi. */
+    public const GHN_READY_TO_PICK = 'ready_to_pick';
+
+    public const GHN_CANCELLED = 'cancel';
+
+    /** Mã lý do huỷ GHN nhận từ người gửi (https://developer.ghn.vn/vi/docs/order/cancel). */
+    public const CANCEL_REASONS = ['GHN-CO001', 'GHN-CO002', 'GHN-CO003', 'GHN-CANCEL-OTHER'];
+
     /** Các trường AI có thể đánh dấu "không chắc" (FE tô vàng). */
     public const AI_FIELDS = ['to_name', 'to_phone', 'to_address', 'to_province_id', 'to_district_id', 'to_ward_code', 'cod_amount', 'note'];
 
