@@ -13,6 +13,7 @@ use Illuminate\Http\Client\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Sleep;
 use Illuminate\Testing\TestResponse;
 use Tests\TestCase;
 
@@ -34,6 +35,12 @@ class ShippingOrderTest extends TestCase
 
     /** Trạng thái GHN giả trả về cho đơn. */
     private string $ghnStatus = 'delivering';
+
+    /** @var int[] phí ship GHN giả trả về lần lượt, hết thì 41000 (0 = GHN bỏ trường total). */
+    private array $ghnFees = [];
+
+    /** Tiền thu hộ GHN giả trả về (null = không có trường này). */
+    private ?int $ghnCod = null;
 
     /** GHN giả từ chối đổi tiền thu hộ. */
     private bool $codRejected = false;
@@ -86,8 +93,13 @@ class ShippingOrderTest extends TestCase
             ]]),
             self::GHN.'v2/shipping-order/detail*' => fn (Request $r) => str_contains($r->url(), 'BAD')
                 ? Http::response(['code' => 400, 'message' => 'Không tìm thấy đơn'], 400)
-                : Http::response(['code' => 200, 'data' => ['status' => $this->ghnStatus, 'leadtime' => '2026-10-25T16:59:59Z']]),
-            self::GHN.'v2/shipping-order/soc*' => Http::response(['code' => 200, 'data' => ['detail' => ['main_service' => 41000, 'total' => 41000]]]),
+                : Http::response(['code' => 200, 'data' => ['status' => $this->ghnStatus, 'leadtime' => '2026-10-25T16:59:59Z',
+                    ...($this->ghnCod === null ? [] : ['cod_amount' => $this->ghnCod])]]),
+            self::GHN.'v2/shipping-order/soc*' => function () {
+                $fee = array_shift($this->ghnFees) ?? 41000;
+
+                return Http::response(['code' => 200, 'data' => ['detail' => ['main_service' => $fee, ...($fee ? ['total' => $fee] : [])]]]);
+            },
             self::GHN.'v2/shipping-order/update' => fn (Request $r) => ($r['to_phone'] ?? null) === '0999999999'
                 ? Http::response(['code' => 400, 'message' => 'Số điện thoại không hợp lệ'], 400)
                 : Http::response(['code' => 200, 'data' => null]),
@@ -492,7 +504,7 @@ class ShippingOrderTest extends TestCase
     {
         $user = $this->connectedCreator();
         $recent = $this->submittedOrder($user, 'RECENT');
-        $unchanged = $this->submittedOrder($user, 'SAME', extra: ['ghn_status' => 'delivering']);
+        $unchanged = $this->submittedOrder($user, 'SAME', extra: ['ghn_status' => 'delivering', 'shipping_fee' => 41000]);
         $old = $this->submittedOrder($user, 'OLD', daysAgo: 21);
         $older = $this->submittedOrder($user, 'D19', daysAgo: 19);
         $draft = $this->submittedOrder($user, 'DRAFT', extra: ['status' => 'draft']);
@@ -655,20 +667,67 @@ class ShippingOrderTest extends TestCase
         $this->assertSame('ready_to_pick', $order->fresh()->ghn_status);
     }
 
-    public function test_edit_and_cancel_only_while_waiting_for_pickup(): void
+    public function test_edit_keeps_the_old_fee_while_ghn_has_no_fee(): void
+    {
+        Sleep::fake();
+        $user = $this->connectedCreator();
+        $order = $this->waitingOrder($user);
+        $url = "/api/v1/creator/shipping-orders/{$order->id}/ghn";
+
+        $this->ghnFees = [0, 0];
+        $this->actingAs($user)->putJson($url, ['to_name' => 'B'])->assertOk()->assertJsonPath('data.shipping_fee', 33000);
+        $this->ghnFees = [0, 45000];
+        $this->putJson($url, ['to_name' => 'C'])->assertOk()->assertJsonPath('data.shipping_fee', 45000);
+    }
+
+    public function test_sync_statuses_also_updates_fee_and_cod(): void
+    {
+        $user = $this->connectedCreator();
+        $order = $this->submittedOrder($user, 'A', extra: ['ghn_status' => 'delivering', 'shipping_fee' => 33000, 'cod_amount' => 350000]);
+        $url = '/api/v1/creator/shipping-orders/sync-statuses';
+        $this->actingAs($user);
+
+        // GHN không trả phí và tiền thu hộ: giữ số cũ
+        $this->ghnFees = [0];
+        $this->postJson($url)->assertOk()->assertExactJson(['data' => ['total' => 1, 'updated' => 0, 'failed' => 0]]);
+        $this->assertSame([33000, 350000], [$order->fresh()->shipping_fee, $order->fresh()->cod_amount]);
+
+        // Trạng thái không đổi nhưng phí, tiền thu hộ đổi (kể cả bỏ thu hộ)
+        $this->ghnCod = 0;
+        $this->postJson($url)->assertOk()->assertExactJson(['data' => ['total' => 1, 'updated' => 1, 'failed' => 0]]);
+        $this->assertSame([41000, 0], [$order->fresh()->shipping_fee, $order->fresh()->cod_amount]);
+    }
+
+    public function test_submitted_order_can_be_edited_and_cancelled_while_picking(): void
+    {
+        $user = $this->connectedCreator();
+
+        $this->actingAs($user);
+        foreach (['picking', 'money_collect_picking'] as $i => $status) {
+            $order = $this->waitingOrder($user, "PICK{$i}");
+            $this->ghnStatus = $status;
+            $this->putJson("/api/v1/creator/shipping-orders/{$order->id}/ghn", ['to_name' => "B{$i}"])
+                ->assertOk()->assertJson(['data' => ['to_name' => "B{$i}", 'ghn_status' => $status]]);
+            $this->postJson("/api/v1/creator/shipping-orders/{$order->id}/cancel", ['reason_code' => 'GHN-CO001'])
+                ->assertOk()->assertJsonPath('data.ghn_status', 'cancel');
+        }
+        $this->assertCount(2, $this->ghnBodies('switch-status/cancel'));
+    }
+
+    public function test_edit_and_cancel_are_refused_after_pickup(): void
     {
         $user = $this->connectedCreator();
         $order = $this->waitingOrder($user);
         $draft = $this->submittedOrder($user, 'DRAFT', extra: ['status' => 'draft']);
         // a51 còn ghi chờ lấy hàng nhưng GHN đã tới lấy
-        $this->ghnStatus = 'picking';
+        $this->ghnStatus = 'picked';
 
         $this->actingAs($user);
         foreach ([$order, $draft] as $o) {
             $this->putJson("/api/v1/creator/shipping-orders/{$o->id}/ghn", ['to_name' => 'B'])->assertStatus(409)->assertJsonPath('code', 'INVALID_STATE');
             $this->postJson("/api/v1/creator/shipping-orders/{$o->id}/cancel", ['reason_code' => 'GHN-CO001'])->assertStatus(409);
         }
-        $this->assertSame('picking', $order->fresh()->ghn_status);
+        $this->assertSame('picked', $order->fresh()->ghn_status);
         $this->assertSame([], $this->ghnBodies('shipping-order/update'));
         $this->assertSame([], $this->ghnBodies('switch-status/cancel'));
 

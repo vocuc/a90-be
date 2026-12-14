@@ -13,6 +13,7 @@ use App\Services\MediaStorage;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Sleep;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -25,7 +26,7 @@ class ShippingOrderService
     /** Cạnh dài tối đa khi lưu ảnh chat: đủ rõ chữ cho AI đọc ảnh chụp màn hình điện thoại. */
     private const IMAGE_MAX_SIDE = 2400;
 
-    /** Nút "Cập nhật trạng thái": chỉ lấy lại trạng thái các đơn gửi GHN trong số ngày này. */
+    /** Nút "Cập nhật từ GHN": chỉ lấy lại các đơn gửi GHN trong số ngày này. */
     private const STATUS_SYNC_DAYS = 20; // người dùng đổi 5 -> 20 ngày (2026-12-03)
 
     private const MIME_TYPES = ['webp' => 'image/webp', 'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'png' => 'image/png'];
@@ -180,14 +181,14 @@ class ShippingOrderService
     }
 
     /**
-     * Sửa đơn đã gửi GHN còn chờ lấy hàng: gửi phần thay đổi sang GHN trước, GHN nhận thì mới lưu ở a51.
+     * Sửa đơn đã gửi GHN còn chờ / đang lấy hàng: gửi phần thay đổi sang GHN trước, GHN nhận thì mới lưu ở a51.
      * Tiền thu hộ đổi bằng API riêng của GHN, nên có thể lưu được phần còn lại mà tiền thu hộ bị từ chối.
      */
     public function updateSubmitted(User $user, ShippingOrder $order, array $data): ShippingOrder
     {
         $ghn = $this->ghn($user);
         $this->refreshStatus($ghn, $order);
-        $this->ensureReadyToPick($order);
+        $this->ensureBeforePickup($order);
 
         $before = $this->payload($order);
         $oldCod = $order->cod_amount;
@@ -218,7 +219,7 @@ class ShippingOrderService
         }
 
         if ($changes || $order->cod_amount !== $oldCod) {
-            $this->refreshFee($ghn, $order);
+            $this->refreshFee($ghn, $order, retry: true);
         }
         if ($codError !== null) {
             throw $changes ? BusinessException::ghnCodNotUpdated($codError) : BusinessException::ghnError($codError);
@@ -227,7 +228,7 @@ class ShippingOrderService
         return $order;
     }
 
-    /** Huỷ đơn đã gửi GHN còn chờ lấy hàng. Đơn đã huỷ sẵn bên GHN thì chỉ cập nhật trạng thái ở a51. */
+    /** Huỷ đơn đã gửi GHN còn chờ / đang lấy hàng. Đơn đã huỷ sẵn bên GHN thì chỉ cập nhật trạng thái ở a51. */
     public function cancel(User $user, ShippingOrder $order, string $reasonCode): ShippingOrder
     {
         $ghn = $this->ghn($user);
@@ -235,7 +236,7 @@ class ShippingOrderService
         if ($order->ghn_status === ShippingOrder::GHN_CANCELLED) {
             return $order;
         }
-        $this->ensureReadyToPick($order);
+        $this->ensureBeforePickup($order);
 
         try {
             $ghn->cancelOrder($order->ghn_order_code, $reasonCode);
@@ -248,10 +249,11 @@ class ShippingOrderService
     }
 
     /**
-     * Lấy lại trạng thái từ GHN cho các đơn đã gửi trong STATUS_SYNC_DAYS ngày gần đây và lưu vào ghn_status.
+     * Lấy lại trạng thái, tiền thu hộ, phí ship từ GHN cho các đơn đã gửi trong STATUS_SYNC_DAYS ngày gần đây.
+     * GHN không trả tiền thu hộ / phí ship của đơn nào thì đơn đó giữ số cũ.
      * Một vài đơn lỗi thì vẫn lưu các đơn còn lại; GHN lỗi toàn bộ (vd token hết hạn) -> 422 lời báo của GHN.
      *
-     * @return array{total: int, updated: int, failed: int}
+     * @return array{total: int, updated: int, failed: int} updated: số đơn có thay đổi
      */
     public function syncStatuses(User $user): array
     {
@@ -263,7 +265,8 @@ class ShippingOrderService
             ->where('submitted_at', '>=', now()->subDays(self::STATUS_SYNC_DAYS))
             ->get();
 
-        $results = $ghn->orderStatuses($orders->pluck('ghn_order_code')->all());
+        $results = $ghn->orderDetails($orders->pluck('ghn_order_code')->all());
+        $fees = $ghn->orderFees(array_keys(array_filter($results, is_array(...))));
 
         $updated = 0;
         $errors = [];
@@ -274,8 +277,16 @@ class ShippingOrderService
 
                 continue;
             }
-            $order->ghn_status = $result;
-            if ($order->isDirty('ghn_status')) {
+            $fee = $fees[$order->ghn_order_code];
+            if (! is_int($fee)) {
+                Log::warning('GHN returned no shipping fee', ['order' => $order->id, 'ghn_status' => $result['status'], 'message' => $fee?->getMessage()]);
+            }
+            $order->fill([
+                'ghn_status' => $result['status'],
+                'cod_amount' => $result['cod_amount'] ?? $order->cod_amount,
+                'shipping_fee' => is_int($fee) ? $fee : $order->shipping_fee,
+            ]);
+            if ($order->isDirty()) {
                 $order->save();
                 $updated++;
             }
@@ -459,22 +470,32 @@ class ShippingOrderService
         }
     }
 
-    private function ensureReadyToPick(ShippingOrder $order): void
+    private function ensureBeforePickup(ShippingOrder $order): void
     {
-        if ($order->ghn_status !== ShippingOrder::GHN_READY_TO_PICK) {
-            throw BusinessException::invalidState('Đơn không còn ở trạng thái chờ lấy hàng nên không sửa / huỷ được nữa.');
+        if (! in_array($order->ghn_status, ShippingOrder::GHN_BEFORE_PICKUP, true)) {
+            throw BusinessException::invalidState('Đơn đã được lấy hàng hoặc đã kết thúc nên không sửa / huỷ được nữa.');
         }
     }
 
-    /** Sửa đơn xong thì lấy lại phí ship, ngày giao. Không lấy được vẫn coi như đã sửa xong, giữ số cũ. */
-    private function refreshFee(GhnClient $ghn, ShippingOrder $order): void
+    /**
+     * Lấy lại phí ship, ngày giao. Không lấy được thì giữ số cũ.
+     * retry: vừa sửa đơn xong, GHN có thể chưa tính lại phí -> chờ một chút rồi hỏi lại 1 lần.
+     */
+    private function refreshFee(GhnClient $ghn, ShippingOrder $order, bool $retry = false): void
     {
         try {
             $result = $ghn->feeAndLeadtime($order->ghn_order_code);
+            if ($result['total_fee'] === null && $retry) {
+                Sleep::for(2)->seconds();
+                $result = $ghn->feeAndLeadtime($order->ghn_order_code);
+            }
         } catch (GhnException $e) {
             Log::warning('GHN fee refresh failed', ['order' => $order->id, 'message' => $e->getMessage()]);
 
             return;
+        }
+        if ($result['total_fee'] === null) {
+            Log::warning('GHN returned no shipping fee', ['order' => $order->id, 'ghn_status' => $order->ghn_status]);
         }
         $order->update(array_filter([
             'shipping_fee' => $result['total_fee'],

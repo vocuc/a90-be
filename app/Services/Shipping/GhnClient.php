@@ -14,7 +14,7 @@ use Illuminate\Support\Facades\Http;
  */
 class GhnClient
 {
-    private const DETAIL_CONCURRENCY = 10;
+    private const ORDER_CONCURRENCY = 10;
 
     private const CONNECTION_ERROR = 'Không kết nối được GHN, vui lòng thử lại sau.';
 
@@ -123,46 +123,81 @@ class GhnClient
     /** Trạng thái hiện tại của 1 đơn. */
     public function currentStatus(string $orderCode): string
     {
-        $result = $this->orderStatuses([$orderCode])[$orderCode];
+        $result = $this->orderDetails([$orderCode])[$orderCode];
 
-        return $result instanceof GhnException ? throw $result : $result;
+        return $result instanceof GhnException ? throw $result : $result['status'];
     }
 
     /**
      * Phí ship và ngày giao dự kiến hiện tại của đơn (đổi theo địa chỉ, khối lượng).
+     * total_fee = null: GHN chưa có phí.
      *
      * @return array{total_fee: int|null, expected_delivery_time: string|null}
      */
     public function feeAndLeadtime(string $orderCode): array
     {
-        $fee = $this->call('get', 'v2/shipping-order/soc', ['order_code' => $orderCode])['detail'] ?? null;
+        $fee = $this->call('get', 'v2/shipping-order/soc', ['order_code' => $orderCode]);
         $detail = $this->call('get', 'v2/shipping-order/detail', ['order_code' => $orderCode]);
 
         return [
-            // GHN bỏ trường total khi tổng phí bằng 0
-            'total_fee' => $fee === null ? null : (int) ($fee['total'] ?? 0),
+            'total_fee' => $this->totalFee($fee),
             'expected_delivery_time' => $detail['leadtime'] ?? null,
         ];
     }
 
     /**
-     * Trạng thái hiện tại của nhiều đơn (GET v2/shipping-order/detail): GHN chỉ nhận 1 mã mỗi lần nên gọi song song theo nhóm.
+     * Trạng thái và tiền thu hộ hiện tại của nhiều đơn (GET v2/shipping-order/detail).
      *
      * @param  string[]  $orderCodes
-     * @return array<string, string|GhnException> mã đơn -> trạng thái, hoặc lỗi riêng của đơn đó
+     * @return array<string, array{status: string, cod_amount: int|null}|GhnException> theo mã đơn, lỗi riêng của đơn nào nằm ở đơn đó
      */
-    public function orderStatuses(array $orderCodes): array
+    public function orderDetails(array $orderCodes): array
+    {
+        return $this->getForOrders('v2/shipping-order/detail', $orderCodes, fn (?array $data) => [
+            'status' => (string) ($data['status'] ?? throw new GhnException('GHN không trả về trạng thái đơn.')),
+            'cod_amount' => isset($data['cod_amount']) ? (int) $data['cod_amount'] : null,
+        ]);
+    }
+
+    /**
+     * Phí ship hiện tại của nhiều đơn (GET v2/shipping-order/soc), null = GHN chưa có phí.
+     *
+     * @param  string[]  $orderCodes
+     * @return array<string, int|null|GhnException>
+     */
+    public function orderFees(array $orderCodes): array
+    {
+        return $this->getForOrders('v2/shipping-order/soc', $orderCodes, $this->totalFee(...));
+    }
+
+    /** GHN bỏ trường total khi chưa có phí (vd vừa sửa đơn xong): coi là chưa biết, không phải miễn phí ship. */
+    private function totalFee(?array $soc): ?int
+    {
+        return (int) ($soc['detail']['total'] ?? 0) ?: null;
+    }
+
+    /**
+     * GHN chỉ nhận 1 mã đơn mỗi lần nên gọi song song theo nhóm.
+     *
+     * @param  string[]  $orderCodes
+     * @param  callable(?array): mixed  $parse  đọc phần data của mỗi đơn
+     * @return array<string, mixed> mã đơn -> kết quả của $parse hoặc GhnException
+     */
+    private function getForOrders(string $path, array $orderCodes, callable $parse): array
     {
         $results = [];
-        foreach (array_chunk($orderCodes, self::DETAIL_CONCURRENCY) as $chunk) {
+        foreach (array_chunk($orderCodes, self::ORDER_CONCURRENCY) as $chunk) {
             $responses = Http::pool(fn (Pool $pool) => array_map(
-                fn (string $code) => $this->request(true, $pool->as($code))->get('v2/shipping-order/detail', ['order_code' => $code]),
+                fn (string $code) => $this->request(true, $pool->as($code))->get($path, ['order_code' => $code]),
                 $chunk,
             ));
 
             foreach ($responses as $code => $response) {
                 try {
-                    $results[$code] = $this->orderStatus($response);
+                    // Http::pool trả về exception khi không kết nối được
+                    $results[$code] = $response instanceof Response
+                        ? $parse($this->data($response))
+                        : new GhnException(self::CONNECTION_ERROR);
                 } catch (GhnException $e) {
                     $results[$code] = $e;
                 }
@@ -170,16 +205,6 @@ class GhnClient
         }
 
         return $results;
-    }
-
-    /** @param  Response|\Throwable  $response  Http::pool trả về exception khi không kết nối được */
-    private function orderStatus(mixed $response): string
-    {
-        if (! $response instanceof Response) {
-            throw new GhnException(self::CONNECTION_ERROR);
-        }
-
-        return (string) ($this->data($response)['status'] ?? throw new GhnException('GHN không trả về trạng thái đơn.'));
     }
 
     private function call(string $method, string $path, array $params = [], bool $withShop = true): mixed

@@ -39,8 +39,11 @@ class ShippingOrder extends Model
     /** 1 = shop trả ship, 2 = khách trả ship. */
     public const PAYMENT_TYPES = [1, 2];
 
-    /** Trạng thái GHN: vừa tạo đơn, chờ lấy hàng. Chỉ lúc này a51 mới cho sửa / huỷ đơn đã gửi. */
+    /** Trạng thái GHN: vừa tạo đơn, chờ lấy hàng. */
     public const GHN_READY_TO_PICK = 'ready_to_pick';
+
+    /** Trạng thái GHN còn cho sửa / huỷ đơn đã gửi: chờ lấy hàng, đang lấy hàng. */
+    public const GHN_BEFORE_PICKUP = [self::GHN_READY_TO_PICK, 'picking', 'money_collect_picking'];
 
     public const GHN_CANCELLED = 'cancel';
 
