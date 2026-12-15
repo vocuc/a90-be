@@ -5,6 +5,7 @@ use App\Http\Controllers\Api\V1\AuthController;
 use App\Http\Controllers\Api\V1\ChannelPlanApiController;
 use App\Http\Controllers\Api\V1\Creator\ChannelContentController;
 use App\Http\Controllers\Api\V1\Creator\ChannelController;
+use App\Http\Controllers\Api\V1\Creator\ChannelTikTokController;
 use App\Http\Controllers\Api\V1\Creator\CoverTemplateController;
 use App\Http\Controllers\Api\V1\Creator\CreativeAssetController;
 use App\Http\Controllers\Api\V1\Creator\TopicController;
@@ -135,6 +136,12 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
             Route::get('channels/{channel}', [ChannelController::class, 'show'])->whereNumber('channel');
             Route::put('channels/{channel}', [ChannelController::class, 'update'])->whereNumber('channel');
             Route::delete('channels/{channel}', [ChannelController::class, 'destroy'])->whereNumber('channel');
+            // Kết nối TikTok để đọc số liệu bài đăng (a90-fe note/test-san-pham-moi.txt mục 2, 3)
+            Route::get('channels/{channel}/tiktok', [ChannelTikTokController::class, 'show'])->whereNumber('channel');
+            Route::post('channels/{channel}/tiktok/authorize', [ChannelTikTokController::class, 'authorizeUrl'])->whereNumber('channel');
+            Route::post('channels/{channel}/tiktok/sync', [ChannelTikTokController::class, 'sync'])->whereNumber('channel');
+            Route::delete('channels/{channel}/tiktok', [ChannelTikTokController::class, 'destroy'])->whereNumber('channel');
+            Route::post('tiktok/callback', [ChannelTikTokController::class, 'callback']);
             Route::get('channel-workers', [ChannelController::class, 'workers']);
             // Nội dung kênh: chủ shop xem / duyệt (lệnh /lap-ke-hoach soạn qua /api/v1/channel-plan)
             Route::get('channels/{channel}/lineups', [ChannelContentController::class, 'lineups'])->whereNumber('channel');

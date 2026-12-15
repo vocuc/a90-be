@@ -52,6 +52,15 @@ return [
         'timeout' => 60,
     ],
 
+    // Đọc số liệu bài TikTok theo kênh (a90-fe note/test-san-pham-moi.txt). redirect_uri: trang frontend nhận code + state,
+    // khớp chính xác Redirect URI trên TikTok Developer Portal. Máy thật dùng key app CHÍNH (key sandbox bắt đầu bằng "sb").
+    'tiktok' => [
+        'client_key' => env('TIKTOK_CLIENT_KEY'),
+        'client_secret' => env('TIKTOK_CLIENT_SECRET'),
+        'redirect_uri' => env('TIKTOK_REDIRECT_URI', 'https://a51.vn/mxh/tiktok/author'),
+        'scopes' => 'user.info.basic,video.list',
+    ],
+
     'slack' => [
         'notifications' => [
             'bot_user_oauth_token' => env('SLACK_BOT_USER_OAUTH_TOKEN'),

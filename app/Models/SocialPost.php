@@ -155,6 +155,18 @@ class SocialPost extends Model
         return trim(trim((string) $content)."\n".$tags);
     }
 
+    /**
+     * Nội dung GỬI WORKER đăng TikTok: "[ID bài A51] nội dung" (người dùng chốt 2026-12-15) để khớp bài TikTok với bài A51 khi
+     * đọc số liệu. Nội dung lưu trong A51 giữ nguyên. Thêm ID mà vượt giới hạn TikTok thì gửi như cũ (bài đó không khớp được).
+     */
+    public function tiktokContent(): string
+    {
+        $content = trim((string) $this->content);
+        $tagged = trim("[{$this->id}] {$content}");
+
+        return mb_strlen(self::description($tagged, $this->hashtags ?? [])) > SocialPlatform::Tiktok->descriptionMax() ? $content : $tagged;
+    }
+
     public function platformStatus(SocialPlatform $platform): ?PlatformPublishStatus
     {
         return $this->{$platform->statusColumn()};

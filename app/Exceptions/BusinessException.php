@@ -29,6 +29,16 @@ class BusinessException extends RuntimeException
         return new self('CREATIVE_TEMPORARILY_UNAVAILABLE', 'AI Creative tạm thời không thể tạo ảnh. Vui lòng thử lại sau.', 409);
     }
 
+    public static function tiktokNotConnected(): self
+    {
+        return new self('TIKTOK_NOT_CONNECTED', 'Mất kết nối TikTok, vui lòng kết nối lại.', 409);
+    }
+
+    public static function tiktokUnavailable(): self
+    {
+        return new self('TIKTOK_UNAVAILABLE', 'Không kết nối được TikTok, vui lòng thử lại sau.', 502);
+    }
+
     public static function idempotencyConflict(): self
     {
         return new self('IDEMPOTENCY_CONFLICT', 'idempotency_key đã được dùng cho một yêu cầu khác.', 409);

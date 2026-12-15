@@ -6,3 +6,5 @@ use Illuminate\Support\Facades\Schedule;
 Schedule::command('generations:sweep-stuck')->everyMinute()->withoutOverlapping();
 // Bài đăng kẹt ở bước tạo nội dung (AI viết quá lâu).
 Schedule::command('social:sweep')->everyMinute()->withoutOverlapping();
+// Số liệu TikTok: mỗi kênh đọc 1 lần / ngày; chạy mỗi giờ để kênh lỗi mạng được đọc lại trong ngày.
+Schedule::command('tiktok:sync-stats')->hourly()->withoutOverlapping();

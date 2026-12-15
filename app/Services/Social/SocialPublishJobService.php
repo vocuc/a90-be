@@ -187,16 +187,18 @@ class SocialPublishJobService
     {
         $post = $job->post()->with(['images.output', 'product'])->firstOrFail();
         $hashtags = $post->hashtags ?? [];
+        // TikTok: nội dung mở đầu bằng "[ID bài]". Worker điện thoại ghép lại từ content + hashtag nên cả 2 trường đều có ID
+        $content = in_array(SocialPlatform::Tiktok->value, $job->platforms ?? [], true) ? $post->tiktokContent() : (string) $post->content;
 
         return [
             'post_id' => $post->id,
             'type' => $post->type,
             'platforms' => $job->platforms,
             'title' => $post->title,
-            'content' => (string) $post->content,
+            'content' => $content,
             'hashtags' => $hashtags,
             // Nội dung + dòng hashtag, điền thẳng vào ô nội dung của nền tảng
-            'description' => SocialPost::description($post->content, $hashtags),
+            'description' => SocialPost::description($content, $hashtags),
             // Theo thứ tự, ảnh đầu là ảnh bìa. Ảnh người dùng đã tắt thì bỏ qua. Ảnh đã chèn chữ (bài kế hoạch của kênh)
             // gửi bản đã chèn.
             'images' => $post->images

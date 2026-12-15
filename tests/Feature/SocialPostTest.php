@@ -428,7 +428,9 @@ class SocialPostTest extends TestCase
             ->assertJsonPath('data.type', 'publish')->assertJsonPath('data.request.type', 'photo')
             ->assertJsonPath('data.request.post_id', $post->id)
             ->assertJsonPath('data.request.platforms', ['tiktok', 'facebook'])
-            ->assertJsonPath('data.request.description', "Nội dung đã sửa\n#a51 #ChânDung")
+            // TikTok: nội dung mở đầu bằng [ID bài] để khớp số liệu
+            ->assertJsonPath('data.request.content', "[{$post->id}] Nội dung đã sửa")
+            ->assertJsonPath('data.request.description', "[{$post->id}] Nội dung đã sửa\n#a51 #ChânDung")
             ->assertJsonPath('data.request.template', null)
             ->assertJsonMissingPath('data.request.account')
             ->assertJsonCount(2, 'data.request.images')

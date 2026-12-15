@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 
 /**
  * Kênh của shop (a90-fe note/xay-kenh-tiktok/dac-ta-giai-doan-1.txt): 1 tài khoản TikTok, đăng qua đúng 1 worker publish
@@ -189,6 +190,12 @@ class Channel extends Model
     public function topics(): HasMany
     {
         return $this->hasMany(ChannelTopic::class, 'user_id', 'user_id');
+    }
+
+    /** Tài khoản TikTok kênh đã ủy quyền cho A51 đọc số liệu (a90-fe note/test-san-pham-moi.txt mục 2). */
+    public function tiktokConnection(): HasOne
+    {
+        return $this->hasOne(TikTokConnection::class);
     }
 
     public function plans(): HasMany
