@@ -90,7 +90,7 @@ class AddressWorkerTest extends TestCase
     {
         return [
             'to_name' => 'Nguyễn Văn A', 'to_phone' => '0912345678', 'street' => '12 Lê Lợi', 'ward' => null, 'district' => 'Q1',
-            'province' => 'HCM', 'raw_address' => '12 Lê Lợi Q1 HCM', 'cod_amount' => 350000, 'note' => null,
+            'province' => 'HCM', 'raw_address' => '12 Lê Lợi Q1 HCM', 'cod_amount' => 350000,
             'low_confidence_fields' => [], ...$extra,
         ];
     }
@@ -114,13 +114,15 @@ class AddressWorkerTest extends TestCase
         $this->worker($token, 'GET', $areas.'old&province_id=202&district_id=1442')->assertJsonPath('data.1', ['id' => '20102', 'name' => 'Phường Bến Thành']);
         $this->worker($token, 'GET', $areas.'new&province_id=1000001')->assertJsonPath('data.0.name', 'Phường Sài Gòn');
 
-        $this->worker($token, 'POST', "/{$job['id']}", ['status' => 'completed', 'order' => $this->order(),
+        $this->worker($token, 'POST', "/{$job['id']}", ['status' => 'completed', 'order' => $this->order(['note' => 'Gọi trước']),
             'location' => ['address_type' => 'old', 'province_id' => 202, 'district_id' => 1442, 'ward_code' => '20102', 'street' => '12 Lê Lợi'],
         ])->assertOk()->assertJsonPath('data.result.has_ward', true);
 
         $order = ShippingOrder::query()->findOrFail($id);
         $this->assertSame('draft', $order->status->value);
         $this->assertSame(['Nguyễn Văn A', '0912345678', '20102', 350000], [$order->to_name, $order->to_phone, $order->to_ward_code, $order->cod_amount]);
+        // Bản worker cũ còn gửi ghi chú: bỏ qua, shop tự điền
+        $this->assertNull($order->note);
         // Địa chỉ phải tra thêm -> tô vàng để người dùng xem lại
         $this->assertContains('to_ward_code', $order->low_confidence_fields);
         // Không lưu thông tin khách trong bảng việc

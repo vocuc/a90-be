@@ -57,7 +57,7 @@ class ShippingOrder extends Model
     public const CANCEL_REASONS = ['GHN-CO001', 'GHN-CO002', 'GHN-CO003', 'GHN-CANCEL-OTHER'];
 
     /** Các trường AI có thể đánh dấu "không chắc" (FE tô vàng). */
-    public const AI_FIELDS = ['to_name', 'to_phone', 'to_address', 'to_province_id', 'to_district_id', 'to_ward_code', 'cod_amount', 'note'];
+    public const AI_FIELDS = ['to_name', 'to_phone', 'to_address', 'to_province_id', 'to_district_id', 'to_ward_code', 'cod_amount'];
 
     protected $guarded = ['id'];
 

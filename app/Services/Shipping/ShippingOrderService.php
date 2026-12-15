@@ -320,7 +320,7 @@ class ShippingOrderService
 
     /**
      * Kết quả AI -> các cột của đơn nháp. Phần địa chỉ không khớp danh mục, phải tra thêm hoặc phải đổi loại
-     * địa chỉ cũ / mới -> tô vàng.
+     * địa chỉ cũ / mới -> tô vàng. Ghi chú cho shipper để trống, shop tự điền.
      */
     private function draftFields(GhnCatalog $catalog, string $addressType, array $ai, ShippingAddressResolver $resolver): array
     {
@@ -346,7 +346,6 @@ class ShippingOrderService
             'to_ward_name' => $match['ward']['name'] ?? null,
             'raw_address' => self::clean($ai['raw_address'] ?? null, 2000),
             'cod_amount' => is_int($cod) && $cod >= 0 ? min($cod, ShippingOrder::MAX_COD) : 0,
-            'note' => self::clean($ai['note'] ?? null, 2000),
             'low_confidence_fields' => array_values(array_unique(array_intersect($low, ShippingOrder::AI_FIELDS))),
         ];
     }

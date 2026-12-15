@@ -32,7 +32,6 @@ class ClaudeShippingOrderReader implements ShippingOrderReader
         - cod_amount: tiền hàng người mua phải trả khi nhận hàng, đơn vị VND, số nguyên ("350k" = 350000,
           "1tr2" = 1200000). KHÔNG cộng phí ship / phí vận chuyển: nếu chat ghi tổng đã gồm ship (vd. "300k + 30k ship
           = 330k") thì chỉ lấy tiền hàng (300000). Nếu chat ghi đã chuyển khoản / không thu tiền thì 0.
-        - note: yêu cầu giao hàng người mua dặn (giờ giao, gọi trước...), không có thì null.
         - Không bịa: không thấy thông tin thì để null.
         - low_confidence_fields: các trường bạn không chắc (ảnh mờ, nhiều giá trị mâu thuẫn, phải đoán).
         TXT;
@@ -101,10 +100,9 @@ class ClaudeShippingOrderReader implements ShippingOrderReader
             'province' => $nullable('string'),
             'raw_address' => $nullable('string'),
             'cod_amount' => $nullable('integer'),
-            'note' => $nullable('string'),
             'low_confidence_fields' => [
                 'type' => 'array',
-                'items' => ['type' => 'string', 'enum' => ['to_name', 'to_phone', 'address', 'cod_amount', 'note']],
+                'items' => ['type' => 'string', 'enum' => ['to_name', 'to_phone', 'address', 'cod_amount']],
             ],
         ];
 

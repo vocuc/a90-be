@@ -171,7 +171,7 @@ class ShippingOrderTest extends TestCase
             'raw_address' => '12 Lê Lợi, P. Bến Nghé, Q1, TP. HCM',
             'cod_amount' => 350000,
             'note' => 'Gọi trước khi giao',
-            'low_confidence_fields' => ['cod_amount'],
+            'low_confidence_fields' => ['cod_amount', 'note'],
         ], $extra);
     }
 
@@ -231,6 +231,7 @@ class ShippingOrderTest extends TestCase
             'weight' => 1000,
             'required_note' => 'CHOXEMHANGKHONGTHU',
             'payment_type_id' => null,
+            'note' => null, // shop tự điền
             'low_confidence_fields' => ['cod_amount'],
         ]]);
         $this->assertCount(3, $response->json('data.images'));

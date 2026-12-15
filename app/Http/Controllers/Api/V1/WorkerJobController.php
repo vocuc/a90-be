@@ -136,7 +136,7 @@ class WorkerJobController extends Controller
      *   topic: topics [{ name, tags }] -> data.result { created, skipped, errors }
      *   tag: items [{ id, image_id, ai_label, tags }] -> data.result { updated, skipped (trường chủ shop giữ), errors }
      *   plan: summary (báo cáo cuối của Claude) -> data.result { summary, plan_id, plan_status }
-     *   address: order { to_name, to_phone, street, ward, district, province, raw_address, cod_amount, note,
+     *   address: order { to_name, to_phone, street, ward, district, province, raw_address, cod_amount,
      *            low_confidence_fields }, location { address_type, province_id, district_id, ward_code, street } | null
      *            -> data.result { has_ward }
      * 409 JOB_NOT_ASSIGNED: việc không còn của worker (quá hạn, bị thay, sai loại).
@@ -157,7 +157,7 @@ class WorkerJobController extends Controller
         if ($job->type === WorkerJob::TYPE_ADDRESS) {
             $data = $request->validate([...$base,
                 'order' => ['required_if:status,completed', 'nullable', 'array'],
-                ...array_fill_keys(array_map(fn ($f) => "order.{$f}", ['to_name', 'to_phone', 'street', 'ward', 'district', 'province', 'raw_address', 'note']),
+                ...array_fill_keys(array_map(fn ($f) => "order.{$f}", ['to_name', 'to_phone', 'street', 'ward', 'district', 'province', 'raw_address']),
                     ['nullable', 'string', 'max:2000']),
                 'order.cod_amount' => ['nullable', 'integer'],
                 'order.low_confidence_fields' => ['nullable', 'array'],
