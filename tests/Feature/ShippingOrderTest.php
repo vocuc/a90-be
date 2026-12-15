@@ -406,6 +406,27 @@ class ShippingOrderTest extends TestCase
         $this->getJson('/api/v1/creator/shipping-orders')->assertOk()->assertJsonCount(0, 'data');
     }
 
+    public function test_list_can_be_searched_by_phone(): void
+    {
+        $user = $this->connectedCreator();
+        $first = $this->submittedOrder($user, 'A', extra: ['to_phone' => '0946913696']);
+        $second = $this->submittedOrder($user, 'B', extra: ['to_phone' => '0369612345']);
+        $this->submittedOrder($this->connectedCreator(), 'C', extra: ['to_phone' => '0946913696']);
+        $this->actingAs($user);
+
+        $cases = [
+            '696' => [$first->id], '3696' => [$first->id], '2345' => [$second->id], // số cuối
+            '0946913696' => [$first->id], '+84 946 913 696' => [$first->id], '6913696' => [$first->id],
+            '0946' => [], '094691369' => [], '999' => [], // chưa đủ số thì chỉ so số cuối
+            '' => [$second->id, $first->id],
+        ];
+        foreach ($cases as $phone => $ids) {
+            $found = $this->getJson('/api/v1/creator/shipping-orders?'.http_build_query(['phone' => (string) $phone]))->assertOk()->json('data.*.id');
+            $this->assertSame($ids, $found, "phone={$phone}");
+        }
+        $this->getJson('/api/v1/creator/shipping-orders?phone=696&status=draft')->assertOk()->assertJsonCount(0, 'data');
+    }
+
     // ---- Gửi GHN ----
 
     public function test_submit_creates_ghn_order_with_names_and_locks_the_order(): void

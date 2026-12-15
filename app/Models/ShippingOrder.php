@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Enums\ShippingOrderStatus;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -68,6 +69,18 @@ class ShippingOrder extends Model
     public function isNewAddress(): bool
     {
         return $this->address_type === self::ADDRESS_NEW;
+    }
+
+    /** Tìm theo số điện thoại người nhận: so với các số cuối, nhập đủ số thì khớp cả số. Nhận cả +84, dấu cách. */
+    public function scopePhoneMatches(Builder $query, string $phone): void
+    {
+        $digits = preg_replace('/\D+/', '', $phone);
+        if (str_starts_with($digits, '84') && strlen($digits) >= 11) {
+            $digits = '0'.substr($digits, 2);
+        }
+        if ($digits !== '') {
+            $query->where('to_phone', 'like', '%'.$digits);
+        }
     }
 
     /** Mã đơn a51 gửi GHN (client_order_code): gửi lại cùng mã thì GHN trả đơn cũ, không tạo trùng. */

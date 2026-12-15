@@ -24,12 +24,14 @@ class ShippingOrderController extends Controller
     {
         $data = $request->validate([
             'status' => ['nullable', Rule::enum(ShippingOrderStatus::class)],
+            'phone' => ['nullable', 'string', 'max:30'],
             'per_page' => ['nullable', 'integer', 'min:1', 'max:50'],
         ]);
 
         $orders = ShippingOrder::query()
             ->where('user_id', $request->user()->id)
             ->when($data['status'] ?? null, fn ($q, $status) => $q->where('status', $status))
+            ->when($data['phone'] ?? null, fn ($q, $phone) => $q->phoneMatches($phone))
             ->with('images')
             ->latest('id')
             ->paginate($data['per_page'] ?? 20);
