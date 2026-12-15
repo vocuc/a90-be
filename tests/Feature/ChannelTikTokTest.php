@@ -24,6 +24,7 @@ class ChannelTikTokTest extends TestCase
             'services.tiktok.client_key' => 'client-key',
             'services.tiktok.client_secret' => 'client-secret',
             'services.tiktok.redirect_uri' => 'https://app.test/mxh/tiktok/author',
+            'services.tiktok.stats_days' => 15,
         ]);
         $this->travelTo(now()->setTime(20, 0));
     }
@@ -149,10 +150,10 @@ class ChannelTikTokTest extends TestCase
             self::API.'/user/info/*' => Http::response(self::user()),
         ]);
         $sync = fn () => $this->actingAs($owner)->postJson("/api/v1/creator/channels/{$channel->id}/tiktok/sync")->assertOk();
-        $sync()->assertJsonPath('data.username', 'batman')->assertJsonPath('data.stats', ['days' => 9, 'videos' => 3, 'matched' => 1]);
+        $sync()->assertJsonPath('data.username', 'batman')->assertJsonPath('data.stats', ['days' => 15, 'videos' => 3, 'matched' => 1]);
         Http::assertSent(fn ($r) => str_contains($r->url(), '/video/list/') && ($r['cursor'] ?? null) === 111);
 
-        // Bài cũ hơn 9 ngày không lưu, không đọc tiếp trang sau
+        // Bài cũ hơn 15 ngày không lưu, không đọc tiếp trang sau
         $this->assertSame(['1', '2', '3'], TikTokVideo::query()->orderBy('video_id')->pluck('video_id')->all());
         $this->assertSame([null, null, $post->id], TikTokVideo::query()->orderBy('video_id')->pluck('social_post_id')->all());
         $this->assertFalse(TikTokVideo::query()->where('social_post_id', $noId->id)->exists());
@@ -189,6 +190,20 @@ class ChannelTikTokTest extends TestCase
         ], 'has_more' => false])), self::API.'/user/info/*' => Http::response(self::user())]);
         $this->actingAs($owner)->postJson("/api/v1/creator/channels/{$channel->id}/tiktok/sync")->assertOk();
         $this->assertSame([$post->id, null], TikTokVideo::query()->orderBy('video_id')->pluck('social_post_id')->all());
+    }
+
+    public function test_stats_days_is_configurable(): void
+    {
+        $owner = $this->creator();
+        $channel = $this->channelFor($owner);
+        $this->connectionFor($channel);
+        Http::fake([self::API.'/video/list/*' => Http::response(self::ok(['videos' => [
+            self::video('1', now()->subDays(14)), self::video('2', now()->subDays(16)),
+        ], 'has_more' => false])), self::API.'/user/info/*' => Http::response(self::user())]);
+        $sync = fn () => $this->actingAs($owner)->postJson("/api/v1/creator/channels/{$channel->id}/tiktok/sync")->assertOk()->json('data.stats');
+        $this->assertSame(['days' => 15, 'videos' => 1, 'matched' => 0], $sync());
+        config(['services.tiktok.stats_days' => 20]);
+        $this->assertSame(['days' => 20, 'videos' => 2, 'matched' => 0], $sync());
     }
 
     public function test_refreshes_token_and_marks_expired_only_when_token_is_dead(): void

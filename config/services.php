@@ -59,6 +59,8 @@ return [
         'client_secret' => env('TIKTOK_CLIENT_SECRET'),
         'redirect_uri' => env('TIKTOK_REDIRECT_URI', 'https://a51.vn/mxh/tiktok/author'),
         'scopes' => 'user.info.basic,video.list',
+        // Theo dõi mỗi bài bấy nhiêu ngày kể từ lúc đăng: mỗi ngày đọc lại số liệu các bài còn trong hạn
+        'stats_days' => max(1, (int) env('TIKTOK_STATS_DAYS', 15)),
     ],
 
     'slack' => [

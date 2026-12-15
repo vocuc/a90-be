@@ -14,9 +14,6 @@ use Illuminate\Support\Str;
 /** Đọc số liệu bài TikTok của kênh, khớp với bài đăng của A51 (a90-fe note/test-san-pham-moi.txt mục 3). */
 class TikTokStatsService
 {
-    /** Đọc lùi bấy nhiêu ngày: đủ để có số liệu lúc bài 7 ngày tuổi dù lỡ 1 ngày. */
-    public const DAYS = 9;
-
     /** Chặn vòng lặp vô hạn: 50 trang x 20 bài. */
     private const MAX_PAGES = 50;
 
@@ -25,7 +22,7 @@ class TikTokStatsService
     public function __construct(private TikTokClient $client, private TikTokTokenManager $tokens) {}
 
     /**
-     * Đọc mọi bài trong DAYS ngày, ghi số liệu của hôm nay. Lỗi giữa chừng: giữ phần đã đọc, last_synced_at không đổi
+     * Đọc mọi bài trong days() ngày, ghi số liệu của hôm nay. Lỗi giữa chừng: giữ phần đã đọc, last_synced_at không đổi
      * nên lần chạy sau đọc lại.
      *
      * @return int số bài đã đọc
@@ -54,18 +51,24 @@ class TikTokStatsService
         }
     }
 
-    /** Số bài đã đọc / đã khớp trong DAYS ngày gần nhất (ô "Số liệu TikTok" ở trang kênh). */
+    /** Số ngày theo dõi 1 bài kể từ lúc đăng (.env TIKTOK_STATS_DAYS). */
+    public static function days(): int
+    {
+        return config('services.tiktok.stats_days');
+    }
+
+    /** Số bài đã đọc / đã khớp trong days() ngày gần nhất (ô "Số liệu TikTok" ở trang kênh). */
     public function summary(TikTokConnection $connection): array
     {
-        $videos = TikTokVideo::query()->where('open_id', $connection->open_id)->where('posted_at', '>=', now()->subDays(self::DAYS));
+        $videos = TikTokVideo::query()->where('open_id', $connection->open_id)->where('posted_at', '>=', now()->subDays(self::days()));
 
-        return ['days' => self::DAYS, 'videos' => (clone $videos)->count(), 'matched' => $videos->whereNotNull('social_post_id')->count()];
+        return ['days' => self::days(), 'videos' => (clone $videos)->count(), 'matched' => $videos->whereNotNull('social_post_id')->count()];
     }
 
     /** @return array{0: int, 1: ?string} [số bài, @username lấy từ link bài] */
     private function readVideos(TikTokConnection $connection): array
     {
-        $since = now()->subDays(self::DAYS)->timestamp;
+        $since = now()->subDays(self::days())->timestamp;
         $cursor = null;
         $count = 0;
         $username = null;
@@ -136,7 +139,7 @@ class TikTokStatsService
     private function matchPosts(TikTokConnection $connection): void
     {
         $videos = TikTokVideo::query()->where('open_id', $connection->open_id)->whereNull('social_post_id')
-            ->where('posted_at', '>=', now()->subDays(self::DAYS))->where('caption', 'like', '%[%]%')->get();
+            ->where('posted_at', '>=', now()->subDays(self::days()))->where('caption', 'like', '%[%]%')->get();
         foreach ($videos as $video) {
             if (! preg_match_all('/\[(\d{1,12})\]/', $video->caption, $m)) {
                 continue;
