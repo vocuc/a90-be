@@ -216,4 +216,33 @@ class AddressWorkerTest extends TestCase
         $this->deleteJson("/api/v1/creator/shipping-orders/{$deleted}")->assertNoContent();
         $this->worker($token, 'GET', '')->assertJsonPath('data.request.order_id', $kept);
     }
+
+    public function test_worker_only_gets_orders_of_its_own_shops(): void
+    {
+        [, $token] = $this->dispatcher();
+        $otherShop = $this->creator();
+        [$otherWorker, $otherToken] = Worker::register('may-shop-khac', Worker::TYPE_DISPATCH);
+        $otherWorker->users()->attach($otherShop->id);
+        $otherWorker->forceFill(['last_seen_at' => now()])->save();
+
+        $id = $this->parse();
+        // Worker shop khác: không nhận, không xem danh mục, không trả kết quả được, kể cả khi biết mã việc
+        $jobId = AddressJob::query()->sole()->id;
+        $this->worker($otherToken, 'GET', '?types=address')->assertNoContent();
+        $this->worker($otherToken, 'GET', "/{$jobId}/areas?address_type=old")->assertStatus(409);
+        $this->worker($otherToken, 'POST', "/{$jobId}", ['status' => 'completed', 'order' => $this->order()])->assertStatus(409);
+
+        $this->worker($token, 'GET', '?types=address')->assertOk()->assertJsonPath('data.request.order_id', $id);
+        $this->worker($otherToken, 'POST', "/{$jobId}", ['status' => 'completed', 'order' => $this->order()])->assertStatus(409);
+        $this->assertSame('reading', ShippingOrder::query()->findOrFail($id)->status->value);
+    }
+
+    public function test_worker_of_another_shop_does_not_count_as_running(): void
+    {
+        [$worker] = $this->dispatcher();
+        $worker->users()->sync([$this->creator()->id]);
+        $id = $this->parse();
+        $this->assertSame(0, AddressJob::query()->count());
+        Queue::assertPushed(ReadShippingOrderImages::class, fn ($job) => $job->orderId === $id && ! $job->addressJobId);
+    }
 }
