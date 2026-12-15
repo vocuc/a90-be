@@ -11,7 +11,8 @@ interface ShippingAddressResolver
     /**
      * @param  string  $addressType  loại địa chỉ người dùng đang chọn (old | new), kết quả có thể là loại kia
      * @param  array{street?: ?string, ward?: ?string, district?: ?string, province?: ?string, raw_address?: ?string}  $address
+     * @param  bool  $strong  tra lại bằng model mạnh hơn khi lần đầu còn trống phường
      * @return array{address_type: string, street: ?string, province: ?array, district: ?array, ward: ?array}|null mục lấy từ danh mục GHN
      */
-    public function resolve(GhnCatalog $catalog, string $addressType, array $address): ?array;
+    public function resolve(GhnCatalog $catalog, string $addressType, array $address, bool $strong = false): ?array;
 }

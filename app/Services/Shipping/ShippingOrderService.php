@@ -374,10 +374,26 @@ class ShippingOrderService
             return ['match' => $chosen, 'check' => $this->locationFields($addressType)];
         }
 
-        $resolved = $this->addresses->resolve($catalog, $addressType, $address);
-
         // Có phường là đủ địa chỉ; tra thêm mà ra ít cấp hơn thì giữ kết quả khớp tên
         $levels = fn (array $m) => $m['ward'] ? 3 : count(array_filter([$m['province'], $m['district']]));
+
+        // Còn trống phường (trống quận / tỉnh thì phường cũng trống) thì tra lại bằng model mạnh hơn
+        $resolved = null;
+        foreach ([false, true] as $strong) {
+            $found = $this->addresses->resolve($catalog, $addressType, $address, $strong);
+            if ($found && $complete && $this->isOldNamesake($written, $found, $address)) {
+                $found = [...$written, 'street' => $found['street'] ?? null];
+            }
+            if ($found && $found['ward'] && blank($address['ward'] ?? null)) {
+                $found = $this->withoutGuessedWard($catalog, $found, $chosen, $address);
+            }
+            if ($found && (! $resolved || $levels($found) > $levels($resolved))) {
+                $resolved = $found;
+            }
+            if ($resolved['ward'] ?? $chosen['ward']) {
+                break;
+            }
+        }
 
         if ($resolved && $levels($resolved) >= $levels($chosen)) {
             return ['match' => $resolved, 'check' => $this->locationFields($resolved['address_type'])];
@@ -390,6 +406,63 @@ class ShippingOrderService
         return ['match' => $chosen, 'check' => $chosen['ward'] && $chosen['address_type'] !== $writtenType
             ? $fields
             : array_filter($fields, fn ($field) => ! $chosen[$columns[$field]])];
+    }
+
+    /**
+     * Khách ghi "Hồng Sơn, Hà Nội" (không quận / huyện) khớp đúng 1 xã mới, mà tra ra xã cũ cùng tên: xã cũ chỉ là một
+     * phần của xã mới, thôn khách ghi có thể thuộc xã cũ khác đã gộp vào -> phải lấy xã mới. Trừ khi câu khách ghi có
+     * tên quận / huyện đó (AI đọc ảnh tách sót).
+     */
+    private function isOldNamesake(array $written, array $resolved, array $address): bool
+    {
+        if ($written['address_type'] !== ShippingOrder::ADDRESS_NEW || $resolved['address_type'] !== ShippingOrder::ADDRESS_OLD
+            || ! $resolved['ward'] || ! $resolved['district']) {
+            return false;
+        }
+        $text = ' '.GhnCatalog::normalize(implode(' ', $address)).' ';
+
+        return GhnCatalog::normalize($resolved['ward']['name']) === GhnCatalog::normalize($written['ward']['name'])
+            && ! str_contains($text, ' '.GhnCatalog::normalize($resolved['district']['name']).' ');
+    }
+
+    /**
+     * Khách không ghi phường mà phường tra ra trùng tên đường ("đường Hoàng Mai, Hà Nội") hoặc tên quận / huyện
+     * ("Bùi Đình Tuý, Bình Thạnh") khách ghi: chỉ là trùng tên, bỏ phường để người dùng chọn. Tên thành phố cũ đi với
+     * tỉnh mới ("Rạch Giá, An Giang") không bị bỏ vì tỉnh cũ An Giang không có Rạch Giá.
+     *
+     * @return ?array null = dùng kết quả khớp tên
+     */
+    private function withoutGuessedWard(GhnCatalog $catalog, array $resolved, array $chosen, array $address): ?array
+    {
+        $ward = GhnCatalog::normalize($resolved['ward']['name']);
+        $name = preg_quote($ward, '/');
+        $text = GhnCatalog::normalize(($address['raw_address'] ?? null) ?: implode(' ', $address));
+        $mentions = preg_match_all("/\b{$name}\b/", $text);
+        // Tên phường không có trong câu khách ghi (tìm được trên web), hoặc khách ghi rõ "phường X"
+        if (! $mentions || preg_match("/\b(phuong|xa|thi tran|p|x|tt)\s+{$name}\b/", $text)) {
+            return $resolved;
+        }
+
+        $asStreet = preg_match_all("/\b(duong|(?<!thanh )pho|ngo|ngach|hem|\d+[a-z]?)\s+{$name}\b/", $text);
+        if ($asStreet === $mentions) {
+            return $resolved['address_type'] === ShippingOrder::ADDRESS_NEW && $chosen['province'] ? null : [...$resolved, 'ward' => null];
+        }
+
+        try {
+            $province = $catalog->match(ShippingOrder::ADDRESS_OLD, $address['province'] ?? $resolved['province']['name'], null, null)['province'];
+            foreach ($province ? $catalog->districts($province['id']) : [] as $district) {
+                if (GhnCatalog::normalize($district['name']) === $ward) {
+                    return ['address_type' => ShippingOrder::ADDRESS_OLD, 'street' => $resolved['street'] ?? null,
+                        'province' => $province, 'district' => $district, 'ward' => null];
+                }
+            }
+        } catch (GhnException $e) {
+            Log::warning('GHN catalog match failed', ['message' => $e->getMessage()]);
+
+            return [...$resolved, 'ward' => null];
+        }
+
+        return $resolved;
     }
 
     /** @return string[] */
@@ -540,6 +613,7 @@ class ShippingOrderService
             'to_district_id' => $new ? null : $order->to_district_id,
             'to_ward_code' => $new ? null : $order->to_ward_code,
             'cod_amount' => $order->cod_amount,
+            'cod_failed_amount' => $order->codFailedAmount(),
             'weight' => $order->weight,
             'service_type_id' => 2,
             'content' => $order->item_name,

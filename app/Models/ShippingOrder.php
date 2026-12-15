@@ -40,6 +40,11 @@ class ShippingOrder extends Model
     /** 1 = shop trả ship, 2 = khách trả ship. */
     public const PAYMENT_TYPES = [1, 2];
 
+    public const BUYER_PAYS = 2;
+
+    /** Giao thất bại thu khách (VND), chỉ khi khách trả ship; shop trả ship thì 0. */
+    public const COD_FAILED_AMOUNT = 25_000;
+
     /** Trạng thái GHN: vừa tạo đơn, chờ lấy hàng. */
     public const GHN_READY_TO_PICK = 'ready_to_pick';
 
@@ -69,6 +74,12 @@ class ShippingOrder extends Model
     public function isNewAddress(): bool
     {
         return $this->address_type === self::ADDRESS_NEW;
+    }
+
+    /** Tiền thu khách khi giao thất bại (GHN cod_failed_amount). */
+    public function codFailedAmount(): int
+    {
+        return (int) $this->payment_type_id === self::BUYER_PAYS ? self::COD_FAILED_AMOUNT : 0;
     }
 
     /** Tìm theo số điện thoại người nhận: so với các số cuối, nhập đủ số thì khớp cả số. Nhận cả +84, dấu cách. */

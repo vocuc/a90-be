@@ -47,6 +47,8 @@ return [
         'shipping_model' => env('ANTHROPIC_SHIPPING_MODEL', 'claude-haiku-5-5'),
         // Tra địa chỉ khó (có tìm kiếm web)
         'shipping_address_model' => env('ANTHROPIC_SHIPPING_ADDRESS_MODEL', 'claude-haiku-5-5'),
+        // Model mạnh hơn, chỉ gọi khi model trên để trống phường
+        'shipping_address_strong_model' => env('ANTHROPIC_SHIPPING_ADDRESS_STRONG_MODEL', 'claude-sonnet-5-5'),
         // AI viết tiêu đề / nội dung / hashtag bài đăng
         'social_model' => env('ANTHROPIC_SOCIAL_MODEL', 'claude-haiku-5-5'),
         'timeout' => 60,

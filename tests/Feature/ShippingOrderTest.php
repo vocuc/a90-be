@@ -30,6 +30,12 @@ class ShippingOrderTest extends TestCase
     /** Kết quả tra địa chỉ giả (null = không xác định được). */
     private ?array $resolved = null;
 
+    /** Kết quả giả của lần tra bằng model mạnh. */
+    private ?array $strongResolved = null;
+
+    /** @var bool[] các lần tra, true = model mạnh */
+    private array $resolveStrong = [];
+
     /** @var array<int, array> địa chỉ đã đem đi tra */
     private array $resolveCalls = [];
 
@@ -53,9 +59,9 @@ class ShippingOrderTest extends TestCase
         {
             public function __construct(private ShippingOrderTest $test) {}
 
-            public function resolve(GhnCatalog $catalog, string $addressType, array $address): ?array
+            public function resolve(GhnCatalog $catalog, string $addressType, array $address, bool $strong = false): ?array
             {
-                return $this->test->fakeResolve($address);
+                return $this->test->fakeResolve($address, $strong);
             }
         });
 
@@ -126,11 +132,12 @@ class ShippingOrderTest extends TestCase
         return $this->aiResult;
     }
 
-    public function fakeResolve(array $address): ?array
+    public function fakeResolve(array $address, bool $strong): ?array
     {
         $this->resolveCalls[] = $address;
+        $this->resolveStrong[] = $strong;
 
-        return $this->resolved;
+        return $strong ? $this->strongResolved : $this->resolved;
     }
 
     // ---- Helpers ----
@@ -290,6 +297,78 @@ class ShippingOrderTest extends TestCase
             'low_confidence_fields' => ['to_province_id', 'to_district_id', 'to_ward_code'],
         ]]);
         $this->assertSame('gần chợ Bến Thành', $this->resolveCalls[0]['raw_address']);
+    }
+
+    public function test_new_ward_wins_over_old_ward_of_the_same_name_when_no_district_is_written(): void
+    {
+        $user = $this->connectedCreator();
+        $this->resolved = ['address_type' => 'old', 'street' => 'thôn Phú La', 'province' => ['id' => 202, 'name' => 'Hồ Chí Minh'],
+            'district' => ['id' => 1443, 'name' => 'Huyện Mỹ Đức'], 'ward' => ['code' => '20199', 'name' => 'Xã Sài Gòn']];
+        $ai = ['street' => 'thôn Phú La', 'ward' => 'Sài Gòn', 'district' => null, 'low_confidence_fields' => ['address']];
+
+        $this->aiResult = $this->aiOrder([...$ai, 'raw_address' => 'thôn phú la, sài gòn, hcm']);
+        $this->parse($user)->assertCreated()->assertJson(['data' => [
+            'address_type' => 'new', 'to_province_id' => 1000001, 'to_district_id' => null, 'to_ward_code' => '1003001',
+            'to_address' => 'thôn Phú La', 'low_confidence_fields' => ['to_province_id', 'to_ward_code', 'to_address'],
+        ]]);
+
+        // Khách có ghi huyện nhưng AI đọc ảnh tách sót: giữ xã cũ
+        $this->aiResult = $this->aiOrder([...$ai, 'raw_address' => 'thôn phú la, sài gòn, mỹ đức, hcm']);
+        $this->parse($user)->assertCreated()->assertJson(['data' => ['address_type' => 'old', 'to_ward_code' => '20199']]);
+    }
+
+    public function test_ward_guessed_from_a_street_or_district_name_is_left_empty(): void
+    {
+        $user = $this->connectedCreator();
+        $old = fn (string $ward) => ['address_type' => 'old', 'street' => 'x', 'province' => ['id' => 202, 'name' => 'Hồ Chí Minh'],
+            'district' => ['id' => 1442, 'name' => 'Quận 1'], 'ward' => ['code' => '20102', 'name' => $ward]];
+        $new = fn (string $ward) => ['address_type' => 'new', 'street' => 'x', 'province' => ['id' => 1000001, 'name' => 'Hồ Chí Minh'],
+            'district' => null, 'ward' => ['code' => '1003001', 'name' => $ward]];
+
+        // [câu khách ghi, kết quả tra, loại / quận / phường còn lại]
+        $cases = [
+            'tên đường' => ['224/62 Rạch Giá, đường Rạch Giá, hcm', $new('Phường Rạch Giá'), ['old', null, null]],
+            'số nhà + tên đường, loại cũ' => ['12 Bến Thành hcm', $old('Phường Bến Thành'), ['old', 1442, null]],
+            'tên quận' => ['405/11 bùi đình tuý quận 2 hcm', $new('Phường 2'), ['old', 1443, null]],
+            'ghi rõ phường' => ['5 Lê Lợi phường Rạch Giá hcm', $new('Phường Rạch Giá'), ['new', null, '1003001']],
+            'tên thành phố cũ + tỉnh mới' => ['68 nguyễn thông, rạch giá, hcm', $new('Phường Rạch Giá'), ['new', null, '1003001']],
+            'tìm được trên web' => ['68 nguyễn thông hcm', $new('Phường Rạch Giá'), ['new', null, '1003001']],
+        ];
+        foreach ($cases as $case => [$raw, $this->resolved, $expected]) {
+            $this->aiResult = $this->aiOrder(['street' => 'x', 'ward' => null, 'district' => null, 'raw_address' => $raw]);
+            $data = $this->parse($user)->assertCreated()->json('data');
+            $this->assertSame($expected, [$data['address_type'], $data['to_district_id'], $data['to_ward_code']], $case);
+            if (! $data['to_ward_code']) {
+                $this->assertContains('to_ward_code', $data['low_confidence_fields'], $case);
+            }
+        }
+    }
+
+    public function test_stronger_model_is_used_only_when_the_ward_is_still_empty(): void
+    {
+        $user = $this->connectedCreator();
+        $result = fn (?array $district, ?array $ward) => ['address_type' => 'old', 'street' => '50 Nguyễn Trãi',
+            'province' => ['id' => 202, 'name' => 'Hồ Chí Minh'], 'district' => $district, 'ward' => $ward];
+        $q1 = ['id' => 1442, 'name' => 'Quận 1'];
+        $ward = ['code' => '20102', 'name' => 'Phường Bến Thành'];
+        $full = $result($q1, $ward);
+
+        // [model thường, model mạnh, có gọi model mạnh không, quận / phường cuối cùng]
+        $cases = [
+            'đã có phường' => [$full, null, false, [1442, '20102']],
+            'trống phường' => [$result($q1, null), $full, true, [1442, '20102']],
+            'trống cả quận' => [$result(null, null), $full, true, [1442, '20102']],
+            'không ra gì' => [null, $full, true, [1442, '20102']],
+            'model mạnh cũng không ra' => [$result($q1, null), null, true, [1442, null]],
+            'model mạnh ra ít cấp hơn' => [$result($q1, null), $result(null, null), true, [1442, null]],
+        ];
+        foreach ($cases as $case => [$this->resolved, $this->strongResolved, $strong, $expected]) {
+            $this->resolveStrong = [];
+            $this->aiResult = $this->aiOrder(['street' => '50 Nguyễn Trãi', 'ward' => null, 'district' => null, 'raw_address' => '50 nguyễn trãi hcm']);
+            $data = $this->parse($user)->assertCreated()->json('data');
+            $this->assertSame($strong ? [false, true] : [false], $this->resolveStrong, $case);
+            $this->assertSame($expected, [$data['to_district_id'], $data['to_ward_code']], $case);
+        }
     }
 
     public function test_lookup_with_fewer_levels_keeps_the_name_match(): void
@@ -456,6 +535,7 @@ class ShippingOrderTest extends TestCase
             && $r['to_ward_name'] === 'Phường Bến Nghé'
             && $r['required_note'] === 'CHOXEMHANGKHONGTHU'
             && $r['cod_amount'] === 350000
+            && $r['cod_failed_amount'] === 25000
             && $r['weight'] === 1000
             && $r['content'] === 'Giày dép');
 
@@ -593,6 +673,25 @@ class ShippingOrderTest extends TestCase
     private function ghnBodies(string $path): array
     {
         return Http::recorded(fn (Request $r) => str_ends_with($r->url(), $path))->map(fn ($pair) => $pair[0]->data())->values()->all();
+    }
+
+    public function test_failed_delivery_amount_follows_who_pays_shipping(): void
+    {
+        $this->aiResult = $this->aiOrder();
+        $user = $this->connectedCreator();
+        $id = $this->parse($user)->json('data.id');
+        $this->postJson("/api/v1/creator/shipping-orders/{$id}/submit", ['payment_type_id' => 1])->assertOk();
+        $this->assertSame(0, $this->ghnBodies('shipping-order/create')[0]['cod_failed_amount']);
+
+        // Đơn đã gửi: đổi người trả ship thì đổi theo
+        $order = $this->waitingOrder($user);
+        foreach ([1 => 0, 2 => 25000] as $payer => $amount) {
+            $this->putJson("/api/v1/creator/shipping-orders/{$order->id}/ghn", ['payment_type_id' => $payer])->assertOk();
+            $this->assertEquals(
+                ['order_code' => 'WAIT', 'payment_type_id' => $payer, 'cod_failed_amount' => $amount],
+                collect($this->ghnBodies('shipping-order/update'))->last(),
+            );
+        }
     }
 
     public function test_edit_submitted_order_sends_only_changes_to_ghn(): void
