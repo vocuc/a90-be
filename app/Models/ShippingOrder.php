@@ -19,7 +19,7 @@ class ShippingOrder extends Model
 
     public const ADDRESS_TYPES = [self::ADDRESS_OLD, self::ADDRESS_NEW];
 
-    public const DEFAULT_ITEM_NAME = 'Hàng hóa dịch vụ';
+    public const DEFAULT_ITEM_NAME = 'Giày dép';
 
     /** Gram. */
     public const DEFAULT_WEIGHT = 1000;

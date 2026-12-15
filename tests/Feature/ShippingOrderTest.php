@@ -218,7 +218,7 @@ class ShippingOrderTest extends TestCase
             'to_district_id' => 1442,
             'to_ward_code' => '20101',
             'to_ward_name' => 'Phường Bến Nghé',
-            'item_name' => 'Hàng hóa dịch vụ',
+            'item_name' => 'Giày dép',
             'cod_amount' => 350000,
             'weight' => 1000,
             'required_note' => 'CHOXEMHANGKHONGTHU',
@@ -312,7 +312,7 @@ class ShippingOrderTest extends TestCase
             'to_phone' => null,
             'to_province_id' => null,
             'cod_amount' => 0,
-            'item_name' => 'Hàng hóa dịch vụ',
+            'item_name' => 'Giày dép',
             'low_confidence_fields' => [],
         ]]);
     }
@@ -436,7 +436,7 @@ class ShippingOrderTest extends TestCase
             && $r['required_note'] === 'CHOXEMHANGKHONGTHU'
             && $r['cod_amount'] === 350000
             && $r['weight'] === 1000
-            && $r['content'] === 'Hàng hóa dịch vụ');
+            && $r['content'] === 'Giày dép');
 
         $this->postJson("/api/v1/creator/shipping-orders/{$id}/submit", ['payment_type_id' => 2])
             ->assertStatus(409)->assertJsonPath('code', 'INVALID_STATE');
