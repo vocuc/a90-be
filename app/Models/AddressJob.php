@@ -13,11 +13,8 @@ class AddressJob extends WorkerJob
     /** Worker im lặng quá số phút này -> A51 tự gọi Claude API (điều phối gia hạn mỗi 4 phút). */
     public const LEASE_MINUTES = 5;
 
-    /** Chờ worker nhận việc. Hết giờ -> gọi Claude API. */
-    public const WAIT_MINUTES = 3;
-
-    /** Worker đang bận đơn khác của shop thì chờ lâu hơn, tối đa chừng này. */
-    public const MAX_WAIT_MINUTES = 10;
+    /** Chờ worker nhận việc (kể cả khi worker đang bận đơn khác). Hết giờ -> gọi Claude API. */
+    public const WAIT_SECONDS = 30;
 
     /** Worker hỏi việc trong khoảng này mới coi là đang chạy (điều phối hỏi mỗi 20 giây, gặp lỗi thì nghỉ 60 giây). */
     public const ONLINE_MINUTES = 2;

@@ -99,9 +99,9 @@ class AddressWorkerTest extends TestCase
     {
         [, $token] = $this->dispatcher();
         $id = $this->parse();
-        // Job dự phòng chờ 3 phút, chưa gọi API ngay
+        // Job dự phòng chờ 30 giây, chưa gọi API ngay
         Queue::assertPushed(ReadShippingOrderImages::class, 1);
-        Queue::assertPushed(ReadShippingOrderImages::class, fn ($job) => $job->orderId === $id && $job->addressJobId && $job->delay->equalTo(now()->addMinutes(3)));
+        Queue::assertPushed(ReadShippingOrderImages::class, fn ($job) => $job->orderId === $id && $job->addressJobId && $job->delay->equalTo(now()->addSeconds(30)));
 
         $job = $this->worker($token, 'GET', '?types=address')->assertOk()->assertJsonPath('data.type', 'address')
             ->assertJsonPath('data.request.order_id', $id)->assertJsonPath('data.request.address_type', 'old')
@@ -163,31 +163,33 @@ class AddressWorkerTest extends TestCase
     {
         [, $token] = $this->dispatcher();
         $id = $this->parse();
-        $this->travel(3)->minutes();
+        $this->travel(AddressJob::WAIT_SECONDS)->seconds();
         $this->fallback($id);
         $this->assertSame(1, $this->apiReads);
         $this->assertSame('draft', ShippingOrder::query()->findOrFail($id)->status->value);
         $this->worker($token, 'GET', '')->assertNoContent();
     }
 
-    public function test_fallback_waits_while_the_worker_is_busy_and_takes_over_when_it_dies(): void
+    public function test_fallback_waits_only_for_the_claimed_order_and_takes_over_when_the_worker_dies(): void
     {
         [, $token] = $this->dispatcher();
         $first = $this->parse();
         $second = $this->parse();
         $jobId = $this->worker($token, 'GET', '')->assertJsonPath('data.request.order_id', $first)->json('data.id');
 
-        // Worker đang làm đơn 1 -> đơn 2 còn chờ trong hàng cũng chưa gọi API
-        $this->travel(3)->minutes();
-        $this->fallback($second);
+        // Sau 30 giây: đơn 1 worker đang làm -> chờ tiếp; đơn 2 chưa ai nhận -> gọi API dù worker đang bận
+        $this->travel(AddressJob::WAIT_SECONDS)->seconds();
+        $readFirst = fn () => (new ReadShippingOrderImages($first, $jobId))->handle(app(ShippingOrderService::class), app(AddressJobService::class));
+        $readFirst();
         $this->assertSame(0, $this->apiReads);
-        Queue::assertPushed(ReadShippingOrderImages::class, fn ($job) => $job->orderId === $second && $job->delay->equalTo(now()->addSeconds(30)));
+        Queue::assertPushed(ReadShippingOrderImages::class, fn ($job) => $job->orderId === $first && $job->delay->equalTo(now()->addSeconds(30)));
+        $this->fallback($second);
+        $this->assertSame(1, $this->apiReads);
+        $this->worker($token, 'GET', '')->assertNoContent();
 
         // Worker chết: hết hạn giữ việc
         $this->travel(AddressJob::LEASE_MINUTES)->minutes();
-        $this->fallback($second);
-        $this->assertSame(1, $this->apiReads);
-        (new ReadShippingOrderImages($first, $jobId))->handle(app(ShippingOrderService::class), app(AddressJobService::class));
+        $readFirst();
         $this->assertSame(2, $this->apiReads);
         $this->worker($token, 'POST', "/{$jobId}", ['status' => 'completed', 'order' => $this->order()])
             ->assertStatus(409)->assertJsonPath('code', 'JOB_NOT_ASSIGNED');

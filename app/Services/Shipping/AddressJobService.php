@@ -42,13 +42,13 @@ class AddressJobService
             'status' => WorkerJob::QUEUED,
             'payload' => ['order_id' => $order->id],
         ]);
-        ReadShippingOrderImages::dispatch($order->id, $job->id)->delay(now()->addMinutes(AddressJob::WAIT_MINUTES))->afterCommit();
+        ReadShippingOrderImages::dispatch($order->id, $job->id)->delay(now()->addSeconds(AddressJob::WAIT_SECONDS))->afterCommit();
     }
 
     /**
-     * Job dự phòng hỏi có phải gọi Claude API không. Worker đang làm, hoặc đang bận đơn khác của shop -> chưa (số giây
-     * nữa hỏi lại). Worker đã trả kết quả / báo lỗi (fail() đã gọi API) -> null, không phải làm gì. Còn lại thu việc về để
-     * worker không làm nữa -> 0.
+     * Job dự phòng hỏi có phải gọi Claude API không. Worker đang làm đơn này -> chưa (số giây nữa hỏi lại). Worker đã
+     * trả kết quả / báo lỗi (fail() đã gọi API) -> null, không phải làm gì. Còn lại (chưa ai nhận, worker bỏ dở) thu việc
+     * về để worker không làm nữa -> 0.
      */
     public function secondsToWait(int $jobId): ?int
     {
@@ -60,12 +60,7 @@ class AddressJobService
             if (in_array($job->status, [WorkerJob::COMPLETED, WorkerJob::FAILED], true)) {
                 return null;
             }
-            $working = fn ($q) => $q->where('status', WorkerJob::PROCESSING)->where('lease_expires_at', '>=', now());
-            $busy = $job->status === WorkerJob::PROCESSING
-                ? $job->lease_expires_at?->isFuture()
-                : $job->created_at->gt(now()->subMinutes(AddressJob::MAX_WAIT_MINUTES))
-                    && AddressJob::query()->where('user_id', $job->user_id)->where($working)->exists();
-            if ($busy) {
+            if ($job->status === WorkerJob::PROCESSING && $job->lease_expires_at?->isFuture()) {
                 return 30;
             }
             $job->update(['status' => WorkerJob::SUPERSEDED, 'lease_expires_at' => null, 'finished_at' => now()]);
