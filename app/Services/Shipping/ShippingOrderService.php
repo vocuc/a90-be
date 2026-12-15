@@ -4,7 +4,6 @@ namespace App\Services\Shipping;
 
 use App\Enums\ShippingOrderStatus;
 use App\Exceptions\BusinessException;
-use App\Jobs\ReadShippingOrderImages;
 use App\Models\CreatorProfile;
 use App\Models\ShippingOrder;
 use App\Models\ShippingOrderImage;
@@ -64,7 +63,7 @@ class ShippingOrderService
     }
 
     /**
-     * Bước 1: lưu ảnh, tạo đơn status reading rồi giao job chạy ngầm cho AI đọc (readImages), không bắt người dùng chờ.
+     * Bước 1: lưu ảnh, tạo đơn status reading rồi giao worker điều phối / job chạy ngầm cho AI đọc, không bắt người dùng chờ.
      *
      * @param  UploadedFile[]  $files
      */
@@ -90,7 +89,7 @@ class ShippingOrderService
             foreach ($paths as $i => $path) {
                 $order->images()->create(['path' => $path, 'position' => $i]);
             }
-            ReadShippingOrderImages::dispatch($order->id)->afterCommit();
+            AddressJobService::start($user, $order);
 
             return $order;
         });
@@ -114,11 +113,20 @@ class ShippingOrderService
         })->all();
 
         $ai = $this->reader->read($images) ?? [];
-        $fields = $this->draftFields($this->catalog($order->user), $order->address_type, $ai);
+        $this->saveDraft($order->id, $this->draftFields($this->catalog($order->user), $order->address_type, $ai, $this->addresses));
+    }
 
-        // Người dùng xoá đơn trong lúc AI đọc -> không còn đơn để cập nhật
+    /** Kết quả skill /doc-don-ghn của worker -> các cột của đơn nháp, kiểm tra như kết quả Claude API. */
+    public function fieldsFromWorker(ShippingOrder $order, array $ai, ?array $location): array
+    {
+        return $this->draftFields($this->catalog($order->user), $order->address_type, $ai, new GivenAddressResolver($location));
+    }
+
+    /** Đơn đang đọc ảnh -> nháp. Người dùng xoá đơn trong lúc AI đọc -> không còn đơn để cập nhật. */
+    public function saveDraft(int $orderId, array $fields): void
+    {
         ShippingOrder::query()
-            ->whereKey($order->id)
+            ->whereKey($orderId)
             ->where('status', ShippingOrderStatus::Reading)
             ->first()
             ?->update([...$fields, 'status' => ShippingOrderStatus::Draft]);
@@ -314,9 +322,9 @@ class ShippingOrderService
      * Kết quả AI -> các cột của đơn nháp. Phần địa chỉ không khớp danh mục, phải tra thêm hoặc phải đổi loại
      * địa chỉ cũ / mới -> tô vàng.
      */
-    private function draftFields(GhnCatalog $catalog, string $addressType, array $ai): array
+    private function draftFields(GhnCatalog $catalog, string $addressType, array $ai, ShippingAddressResolver $resolver): array
     {
-        ['match' => $match, 'check' => $low] = $this->locate($catalog, $addressType, $ai);
+        ['match' => $match, 'check' => $low] = $this->locate($catalog, $addressType, $ai, $resolver);
         $addressType = $match['address_type'];
 
         foreach ($ai['low_confidence_fields'] ?? [] as $field) {
@@ -349,7 +357,7 @@ class ShippingOrderService
      *
      * @return array{match: array{address_type: string, province: ?array, district: ?array, ward: ?array}, check: string[]} check: các trường cần tô vàng
      */
-    private function locate(GhnCatalog $catalog, string $addressType, array $ai): array
+    private function locate(GhnCatalog $catalog, string $addressType, array $ai, ShippingAddressResolver $resolver): array
     {
         $chosen = ['address_type' => $addressType, 'province' => null, 'district' => null, 'ward' => null];
         $address = array_filter(array_intersect_key($ai, array_flip(['street', 'ward', 'district', 'province', 'raw_address'])), filled(...));
@@ -380,7 +388,7 @@ class ShippingOrderService
         // Còn trống phường (trống quận / tỉnh thì phường cũng trống) thì tra lại bằng model mạnh hơn
         $resolved = null;
         foreach ([false, true] as $strong) {
-            $found = $this->addresses->resolve($catalog, $addressType, $address, $strong);
+            $found = $resolver->resolve($catalog, $addressType, $address, $strong);
             if ($found && $complete && $this->isOldNamesake($written, $found, $address)) {
                 $found = [...$written, 'street' => $found['street'] ?? null];
             }

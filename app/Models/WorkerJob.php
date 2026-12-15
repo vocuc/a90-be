@@ -31,7 +31,10 @@ class WorkerJob extends Model
     /** Lập kỳ kế hoạch mới cho 1 kênh (chủ shop bấm ở tab Kế hoạch, worker chạy skill /lap-ke-hoach). */
     public const TYPE_PLAN = 'plan';
 
-    public const TYPES = [self::TYPE_IMAGE, self::TYPE_OUTFIT, self::TYPE_CONTENT, self::TYPE_PUBLISH, self::TYPE_TOPIC, self::TYPE_TAG, self::TYPE_PLAN];
+    /** Đọc ảnh chat + tra địa chỉ 1 đơn GHN (skill /doc-don-ghn). */
+    public const TYPE_ADDRESS = 'address';
+
+    public const TYPES = [self::TYPE_IMAGE, self::TYPE_OUTFIT, self::TYPE_CONTENT, self::TYPE_PUBLISH, self::TYPE_TOPIC, self::TYPE_TAG, self::TYPE_PLAN, self::TYPE_ADDRESS];
 
     public const QUEUED = 'queued';
 

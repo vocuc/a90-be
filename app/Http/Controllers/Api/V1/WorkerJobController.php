@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1;
 use App\Enums\OutputStatus;
 use App\Exceptions\BusinessException;
 use App\Http\Controllers\Controller;
+use App\Models\AddressJob;
 use App\Models\ChannelTextTemplate;
 use App\Models\Generation;
 use App\Models\GenerationOutput;
@@ -14,6 +15,7 @@ use App\Models\ImageBatchImage;
 use App\Models\ImageJob;
 use App\Models\PlanJob;
 use App\Models\Product;
+use App\Models\ShippingOrder;
 use App\Models\SocialPublishJob;
 use App\Models\TagJob;
 use App\Models\TopicJob;
@@ -24,6 +26,7 @@ use App\Services\Channel\PlanJobService;
 use App\Services\Channel\TagJobService;
 use App\Services\Channel\TopicJobService;
 use App\Services\MediaStorage;
+use App\Services\Shipping\AddressJobService;
 use App\Services\ShopImageLibrary;
 use App\Services\Social\SocialPublishJobService;
 use App\Services\WorkerJobService;
@@ -48,6 +51,7 @@ class WorkerJobController extends Controller
         private TopicJobService $topics,
         private TagJobService $tags,
         private PlanJobService $plans,
+        private AddressJobService $addresses,
     ) {}
 
     /**
@@ -62,6 +66,7 @@ class WorkerJobController extends Controller
      *   tag:     { request: { products: [{ id, name, prompt_note, cover: { image_id, thumb_url }, ai_label, tags,
      *              tag_sources }], tag_options, label_max } } (worker gắn tag, skill Claude /gan-tag-san-pham)
      *   plan:    { request: { channel_id, channel_name, note } } (điều phối chạy skill Claude /lap-ke-hoach <id kênh>)
+     *   address: { request: { order_id, address_type, images (url ảnh chat) } } (điều phối chạy skill Claude /doc-don-ghn)
      */
     public function next(Request $request, MediaStorage $media): JsonResponse|Response
     {
@@ -94,6 +99,8 @@ class WorkerJobController extends Controller
                 ? ['id' => $job->id, 'type' => WorkerJob::TYPE_TAG, 'request' => $this->tags->request($job)] : null,
             Worker::TYPE_PLAN => ($job = $this->plans->claim($worker))
                 ? ['id' => $job->id, 'type' => WorkerJob::TYPE_PLAN, 'request' => $this->plans->request($job)] : null,
+            Worker::TYPE_ADDRESS => ($job = $this->addresses->claim($worker))
+                ? ['id' => $job->id, 'type' => WorkerJob::TYPE_ADDRESS, 'request' => $this->addresses->request($job)] : null,
             default => throw new BusinessException('WRONG_WORKER_TYPE', 'Loại worker không nhận việc.', 403),
         };
     }
@@ -129,6 +136,9 @@ class WorkerJobController extends Controller
      *   topic: topics [{ name, tags }] -> data.result { created, skipped, errors }
      *   tag: items [{ id, image_id, ai_label, tags }] -> data.result { updated, skipped (trường chủ shop giữ), errors }
      *   plan: summary (báo cáo cuối của Claude) -> data.result { summary, plan_id, plan_status }
+     *   address: order { to_name, to_phone, street, ward, district, province, raw_address, cod_amount, note,
+     *            low_confidence_fields }, location { address_type, province_id, district_id, ward_code, street } | null
+     *            -> data.result { has_ward }
      * 409 JOB_NOT_ASSIGNED: việc không còn của worker (quá hạn, bị thay, sai loại).
      */
     public function submit(Request $request, int $id): JsonResponse
@@ -144,7 +154,28 @@ class WorkerJobController extends Controller
             'error_message' => ['nullable', 'string', 'max:490'],
         ];
 
-        if ($job->type === WorkerJob::TYPE_PLAN) {
+        if ($job->type === WorkerJob::TYPE_ADDRESS) {
+            $data = $request->validate([...$base,
+                'order' => ['required_if:status,completed', 'nullable', 'array'],
+                ...array_fill_keys(array_map(fn ($f) => "order.{$f}", ['to_name', 'to_phone', 'street', 'ward', 'district', 'province', 'raw_address', 'note']),
+                    ['nullable', 'string', 'max:2000']),
+                'order.cod_amount' => ['nullable', 'integer'],
+                'order.low_confidence_fields' => ['nullable', 'array'],
+                'order.low_confidence_fields.*' => ['string', 'max:50'],
+                'location' => ['nullable', 'array'],
+                'location.address_type' => ['required_with:location', 'in:'.implode(',', ShippingOrder::ADDRESS_TYPES)],
+                'location.province_id' => ['nullable', 'integer'],
+                'location.district_id' => ['nullable', 'integer'],
+                'location.ward_code' => ['nullable', 'string', 'max:20'],
+                'location.street' => ['nullable', 'string', 'max:500'],
+            ]);
+            if ($data['status'] === 'completed') {
+                $result = $this->addresses->complete($worker, $id, $data['order'], $data['location'] ?? null);
+
+                return response()->json(['data' => ['id' => $id, 'type' => $job->type, 'status' => WorkerJob::COMPLETED, 'result' => $result]]);
+            }
+            $this->addresses->fail($worker, $id, $data['error_code'], $data['error_message'] ?? null);
+        } elseif ($job->type === WorkerJob::TYPE_PLAN) {
             $data = $request->validate([...$base, 'summary' => ['nullable', 'string', 'max:20000']]);
             if ($data['status'] === 'completed') {
                 $result = $this->plans->complete($worker, $id, $data['summary'] ?? null);
@@ -208,6 +239,22 @@ class WorkerJobController extends Controller
     }
 
     /**
+     * GET /api/v1/worker-jobs/{id}/areas?address_type=old|new&province_id=&district_id=: danh mục GHN cho việc address đang
+     * làm. Không province_id -> tỉnh; old + province_id -> quận; old + district_id hoặc new + province_id -> phường.
+     */
+    public function areas(Request $request, int $id): JsonResponse
+    {
+        $data = $request->validate([
+            'address_type' => ['required', 'in:'.implode(',', ShippingOrder::ADDRESS_TYPES)],
+            'province_id' => ['nullable', 'integer'],
+            'district_id' => ['nullable', 'integer'],
+        ]);
+
+        return response()->json(['data' => $this->addresses->areas($this->worker($request), $id, $data['address_type'],
+            isset($data['province_id']) ? (int) $data['province_id'] : null, isset($data['district_id']) ? (int) $data['district_id'] : null)]);
+    }
+
+    /**
      * GET /api/v1/worker-jobs/{id}/batch: lô của việc ảnh lô phối đồ worker đang / đã làm: id, title (hook bìa; null khi
      * bìa chưa xong / lỗi), position, total. Ảnh outfit đọc tiêu đề lô để chọn outfit đúng chủ đề.
      */
@@ -240,6 +287,7 @@ class WorkerJobController extends Controller
                     WorkerJob::TYPE_TOPIC => TopicJob::LEASE_MINUTES,
                     WorkerJob::TYPE_TAG => TagJob::LEASE_MINUTES,
                     WorkerJob::TYPE_PLAN => PlanJob::LEASE_MINUTES,
+                    WorkerJob::TYPE_ADDRESS => AddressJob::LEASE_MINUTES,
                     default => null,
                 };
                 if ($minutes) {

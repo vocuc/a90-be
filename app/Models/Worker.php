@@ -50,8 +50,11 @@ class Worker extends Model
      * note/xay-kenh-tiktok/worker-lap-ke-hoach.txt). Chỉ worker điều phối làm, không tạo worker riêng loại này. */
     public const TYPE_PLAN = 'plan';
 
+    /** Đọc ảnh chat + tra địa chỉ đơn GHN (skill Claude /doc-don-ghn). Chỉ worker điều phối làm. */
+    public const TYPE_ADDRESS = 'address';
+
     /** Loại việc worker điều phối làm được (đợt 1, người dùng chốt 2026-11-21; thêm plan cùng ngày). */
-    public const DISPATCH_TYPES = [self::TYPE_CONTENT, self::TYPE_TOPIC, self::TYPE_TAG, self::TYPE_PLAN];
+    public const DISPATCH_TYPES = [self::TYPE_CONTENT, self::TYPE_TOPIC, self::TYPE_TAG, self::TYPE_PLAN, self::TYPE_ADDRESS];
 
     public const TYPES = [self::TYPE_IMAGE, self::TYPE_PUBLISH, self::TYPE_OUTFIT, self::TYPE_CONTENT, self::TYPE_TOPIC, self::TYPE_TAG, self::TYPE_DISPATCH];
 
@@ -117,6 +120,7 @@ class Worker extends Model
             self::TYPE_TOPIC => 'Lập chủ đề',
             self::TYPE_TAG => 'Gắn tag sản phẩm',
             self::TYPE_PLAN => 'Lập kế hoạch',
+            self::TYPE_ADDRESS => 'Đọc đơn GHN',
             self::TYPE_DISPATCH => 'Điều phối',
             default => 'Đăng bài',
         };

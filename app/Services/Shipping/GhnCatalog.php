@@ -2,6 +2,7 @@
 
 namespace App\Services\Shipping;
 
+use App\Models\ShippingOrder;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
 
@@ -68,6 +69,52 @@ class GhnCatalog
         $result['district'] = $this->find($this->districts($result['province']['id']), $district);
         if ($result['district']) {
             $result['ward'] = $this->find($this->wards('old', $result['district']['id']), $ward);
+        }
+
+        return $result;
+    }
+
+    /**
+     * Id AI chọn -> mục trong danh mục, nên không có phường "bịa". Id sai -> null kèm $error.
+     *
+     * @param  array  $input  {address_type, province_id, district_id, ward_code, street}
+     * @return array{address_type: string, street: ?string, province: ?array, district: ?array, ward: ?array}|null
+     */
+    public function pick(array $input, ?string &$error = null): ?array
+    {
+        $type = ($input['address_type'] ?? null) === ShippingOrder::ADDRESS_NEW ? ShippingOrder::ADDRESS_NEW : ShippingOrder::ADDRESS_OLD;
+        $result = ['address_type' => $type, 'street' => $input['street'] ?? null, 'province' => null, 'district' => null, 'ward' => null];
+        if (blank($input['province_id'] ?? null)) {
+            return null;
+        }
+
+        $result['province'] = self::byKey($this->provinces($type), $input['province_id']);
+        if (! $result['province']) {
+            $error = 'province_id không có trong danh mục loại này.';
+
+            return null;
+        }
+
+        $parent = $result['province'];
+        if ($type === ShippingOrder::ADDRESS_OLD) {
+            if (blank($input['district_id'] ?? null)) {
+                return $result;
+            }
+            $parent = $result['district'] = self::byKey($this->districts($parent['id']), $input['district_id']);
+            if (! $parent) {
+                $error = 'district_id không thuộc tỉnh đã chọn.';
+
+                return null;
+            }
+        }
+
+        if (filled($input['ward_code'] ?? null)) {
+            $result['ward'] = self::byKey($this->wards($type, $parent['id']), $input['ward_code']);
+            if (! $result['ward']) {
+                $error = 'ward_code không thuộc tỉnh / quận đã chọn.';
+
+                return null;
+            }
         }
 
         return $result;

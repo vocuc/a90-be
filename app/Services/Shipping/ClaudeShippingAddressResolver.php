@@ -122,7 +122,7 @@ class ClaudeShippingAddressResolver implements ShippingAddressResolver
                 $input = (array) $block->input;
                 $error = null;
                 if ($block->name === 'submit_address') {
-                    $resolved = $this->validated($catalog, $input, $error);
+                    $resolved = $catalog->pick($input, $error);
                     if (! $error) {
                         return $resolved;
                     }
@@ -178,47 +178,6 @@ class ClaudeShippingAddressResolver implements ShippingAddressResolver
         }
 
         return "Phường/xã:\n".self::listing($catalog->wards('old', $district['id']));
-    }
-
-    /** Id Claude chọn -> mục trong danh mục GHN; id sai thì báo lại cho Claude chọn lại. */
-    private function validated(GhnCatalog $catalog, array $input, ?string &$error): ?array
-    {
-        $type = ($input['address_type'] ?? null) === ShippingOrder::ADDRESS_NEW ? ShippingOrder::ADDRESS_NEW : ShippingOrder::ADDRESS_OLD;
-        $result = ['address_type' => $type, 'street' => $input['street'] ?? null, 'province' => null, 'district' => null, 'ward' => null];
-        if (blank($input['province_id'] ?? null)) {
-            return null;
-        }
-
-        $result['province'] = GhnCatalog::byKey($catalog->provinces($type), $input['province_id']);
-        if (! $result['province']) {
-            $error = 'province_id không có trong danh mục loại này.';
-
-            return null;
-        }
-
-        $parent = $result['province'];
-        if ($type === ShippingOrder::ADDRESS_OLD) {
-            if (blank($input['district_id'] ?? null)) {
-                return $result;
-            }
-            $parent = $result['district'] = GhnCatalog::byKey($catalog->districts($parent['id']), $input['district_id']);
-            if (! $parent) {
-                $error = 'district_id không thuộc tỉnh đã chọn.';
-
-                return null;
-            }
-        }
-
-        if (filled($input['ward_code'] ?? null)) {
-            $result['ward'] = GhnCatalog::byKey($catalog->wards($type, $parent['id']), $input['ward_code']);
-            if (! $result['ward']) {
-                $error = 'ward_code không thuộc tỉnh / quận đã chọn.';
-
-                return null;
-            }
-        }
-
-        return $result;
     }
 
     private static function listing(array $items): string

@@ -275,6 +275,7 @@ Route::prefix('v1/worker-jobs')->middleware('worker')->group(function () {
     Route::post('{id}', [WorkerJobController::class, 'submit'])->whereNumber('id');
     Route::post('{id}/extend', [WorkerJobController::class, 'extend'])->whereNumber('id');
     Route::get('{id}/batch', [WorkerJobController::class, 'batch'])->whereNumber('id');
+    Route::get('{id}/areas', [WorkerJobController::class, 'areas'])->whereNumber('id');
 });
 
 // Worker tạo ảnh rảnh: tạo 1 lô kho cho sản phẩm x kênh còn thiếu (a90-fe note/kho-nguyen-lieu.txt)

@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Jobs\ReadShippingOrderImages;
 use App\Models\ShippingOrder;
 use App\Models\User;
+use App\Services\Shipping\AddressJobService;
 use App\Services\Shipping\GhnCatalog;
 use App\Services\Shipping\ShippingAddressResolver;
 use App\Services\Shipping\ShippingOrderReader;
@@ -421,7 +422,7 @@ class ShippingOrderTest extends TestCase
         $this->putJson("/api/v1/creator/shipping-orders/{$id}", ['to_name' => 'B'])->assertStatus(409)->assertJsonPath('code', 'INVALID_STATE');
         $this->postJson("/api/v1/creator/shipping-orders/{$id}/submit", ['payment_type_id' => 2])->assertStatus(409);
 
-        (new ReadShippingOrderImages($id))->handle(app(ShippingOrderService::class));
+        (new ReadShippingOrderImages($id))->handle(app(ShippingOrderService::class), app(AddressJobService::class));
 
         $this->getJson("/api/v1/creator/shipping-orders/{$id}")->assertOk()->assertJson(['data' => [
             'status' => 'draft',
@@ -438,7 +439,7 @@ class ShippingOrderTest extends TestCase
 
         $deleted = $this->parse($user)->json('data.id');
         $this->deleteJson("/api/v1/creator/shipping-orders/{$deleted}")->assertNoContent();
-        (new ReadShippingOrderImages($deleted))->handle(app(ShippingOrderService::class));
+        (new ReadShippingOrderImages($deleted))->handle(app(ShippingOrderService::class), app(AddressJobService::class));
         $this->assertSame([], $this->aiCalls);
 
         $id = $this->parse($user)->json('data.id');
