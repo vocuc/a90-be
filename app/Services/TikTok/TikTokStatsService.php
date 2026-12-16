@@ -8,6 +8,8 @@ use App\Models\TikTokConnection;
 use App\Models\TikTokVideo;
 use App\Models\TikTokVideoStat;
 use Carbon\CarbonImmutable;
+use Illuminate\Contracts\Pagination\LengthAwarePaginator;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
 
@@ -60,9 +62,41 @@ class TikTokStatsService
     /** Số bài đã đọc / đã khớp trong days() ngày gần nhất (ô "Số liệu TikTok" ở trang kênh). */
     public function summary(TikTokConnection $connection): array
     {
-        $videos = TikTokVideo::query()->where('open_id', $connection->open_id)->where('posted_at', '>=', now()->subDays(self::days()));
+        $videos = $this->recentVideos($connection);
 
         return ['days' => self::days(), 'videos' => (clone $videos)->count(), 'matched' => $videos->whereNotNull('social_post_id')->count()];
+    }
+
+    /** Các bài trong days() ngày kèm số liệu lần đọc gần nhất. $sort: newest | views. */
+    public function videos(TikTokConnection $connection, string $sort, int $perPage): LengthAwarePaginator
+    {
+        return $this->withLatestStats($connection)
+            ->select(['tiktok_videos.*', 's.view_count', 's.like_count', 's.comment_count', 's.share_count'])
+            ->when($sort === 'views', fn ($q) => $q->orderByDesc('s.view_count'))
+            ->orderByDesc('tiktok_videos.posted_at')->orderByDesc('tiktok_videos.id')
+            ->paginate($perPage);
+    }
+
+    /** Tổng số liệu lần đọc gần nhất của các bài trong days() ngày. */
+    public function totals(TikTokConnection $connection): array
+    {
+        $sum = $this->withLatestStats($connection)->toBase()
+            ->selectRaw('sum(s.view_count) as views, sum(s.like_count) as likes, sum(s.comment_count) as comments, sum(s.share_count) as shares')->first();
+
+        return ['views' => (int) $sum->views, 'likes' => (int) $sum->likes, 'comments' => (int) $sum->comments, 'shares' => (int) $sum->shares];
+    }
+
+    private function recentVideos(TikTokConnection $connection): Builder
+    {
+        return TikTokVideo::query()->where('tiktok_videos.open_id', $connection->open_id)
+            ->where('tiktok_videos.posted_at', '>=', now()->subDays(self::days()));
+    }
+
+    private function withLatestStats(TikTokConnection $connection): Builder
+    {
+        return $this->recentVideos($connection)->leftJoin('tiktok_video_stats as s', fn ($join) => $join
+            ->on('s.tiktok_video_id', '=', 'tiktok_videos.id')
+            ->whereRaw('s.read_on = (select max(x.read_on) from tiktok_video_stats x where x.tiktok_video_id = tiktok_videos.id)'));
     }
 
     /** @return array{0: int, 1: ?string} [số bài, @username lấy từ link bài] */

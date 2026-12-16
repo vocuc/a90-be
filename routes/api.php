@@ -138,6 +138,7 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
             Route::delete('channels/{channel}', [ChannelController::class, 'destroy'])->whereNumber('channel');
             // Kết nối TikTok để đọc số liệu bài đăng (a90-fe note/test-san-pham-moi.txt mục 2, 3)
             Route::get('channels/{channel}/tiktok', [ChannelTikTokController::class, 'show'])->whereNumber('channel');
+            Route::get('channels/{channel}/tiktok/videos', [ChannelTikTokController::class, 'videos'])->whereNumber('channel');
             Route::post('channels/{channel}/tiktok/authorize', [ChannelTikTokController::class, 'authorizeUrl'])->whereNumber('channel');
             Route::post('channels/{channel}/tiktok/sync', [ChannelTikTokController::class, 'sync'])->whereNumber('channel');
             Route::delete('channels/{channel}/tiktok', [ChannelTikTokController::class, 'destroy'])->whereNumber('channel');

@@ -192,6 +192,38 @@ class ChannelTikTokTest extends TestCase
         $this->assertSame([$post->id, null], TikTokVideo::query()->orderBy('video_id')->pluck('social_post_id')->all());
     }
 
+    public function test_videos_lists_latest_stats_and_totals(): void
+    {
+        $owner = $this->creator();
+        $channel = $this->channelFor($owner);
+        $url = "/api/v1/creator/channels/{$channel->id}/tiktok/videos";
+        $this->actingAs($owner)->getJson($url)->assertStatus(409)->assertJsonPath('code', 'TIKTOK_NOT_CONNECTED');
+        $connection = $this->connectionFor($channel);
+        $add = function (string $id, $at, array $views, array $attrs = []) use ($channel, $connection) {
+            $video = TikTokVideo::query()->create(['channel_id' => $channel->id, 'open_id' => $connection->open_id, 'video_id' => $id, 'posted_at' => $at, ...$attrs]);
+            foreach ($views as $daysAgo => $count) {
+                $video->stats()->create(['read_on' => now()->subDays($daysAgo)->toDateString(), 'view_count' => $count,
+                    'like_count' => 5, 'comment_count' => 2, 'share_count' => 1]);
+            }
+
+            return $video->id;
+        };
+        $old = $add('1', now()->subDays(3), [1 => 900, 0 => 1000]);
+        // Hôm nay chưa đọc lại: lấy lần đọc gần nhất
+        $new = $add('2', now()->subDays(2), [1 => 50], ['duration' => 12]);
+        $add('3', now()->subDays(16), [0 => 7000]);
+        $add('4', now()->subDay(), [0 => 7000], ['open_id' => 'tai-khoan-cu']);
+
+        $this->actingAs($this->creator())->getJson($url)->assertNotFound();
+        $body = $this->actingAs($owner)->getJson($url)->assertOk()->assertJsonPath('meta.total', 2)
+            ->assertJsonPath('totals', ['views' => 1050, 'likes' => 10, 'comments' => 4, 'shares' => 2])
+            ->assertJsonPath('data.0.is_photo', false)->assertJsonPath('data.1.is_photo', true);
+        $this->assertSame([[$new, 50], [$old, 1000]], array_map(fn ($v) => [$v['id'], $v['views']], $body->json('data')));
+        $sorted = $this->actingAs($owner)->getJson("{$url}?sort=views&per_page=1")->assertOk()->assertJsonPath('meta.last_page', 2);
+        $this->assertSame([$old], array_column($sorted->json('data'), 'id'));
+        $this->actingAs($owner)->getJson("{$url}?sort=x")->assertUnprocessable();
+    }
+
     public function test_stats_days_is_configurable(): void
     {
         $owner = $this->creator();

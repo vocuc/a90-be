@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1\Creator;
 use App\Exceptions\BusinessException;
 use App\Http\Controllers\Controller;
 use App\Models\Channel;
+use App\Models\TikTokVideo;
 use App\Services\TikTok\TikTokConnectionService;
 use App\Services\TikTok\TikTokStatsService;
 use Illuminate\Http\JsonResponse;
@@ -54,6 +55,35 @@ class ChannelTikTokController extends Controller
         $this->stats->sync($connection);
 
         return $this->response($channel->refresh());
+    }
+
+    /** Danh sách bài trong TIKTOK_STATS_DAYS ngày kèm view / like / bình luận / share, cả bài không khớp bài A51. */
+    public function videos(Request $request, int $channel): JsonResponse
+    {
+        $data = $request->validate([
+            'sort' => ['nullable', 'in:newest,views'],
+            'page' => ['nullable', 'integer', 'min:1'],
+            'per_page' => ['nullable', 'integer', 'min:1', 'max:50'],
+        ]);
+        $connection = $this->find($request, $channel)->tiktokConnection ?? throw BusinessException::tiktokNotConnected();
+        $page = $this->stats->videos($connection, $data['sort'] ?? 'newest', (int) ($data['per_page'] ?? 20));
+
+        return response()->json([
+            'data' => $page->getCollection()->map(fn (TikTokVideo $v) => [
+                'id' => $v->id,
+                'social_post_id' => $v->social_post_id,
+                'caption' => $v->caption,
+                'is_photo' => $v->duration === 0,
+                'share_url' => $v->share_url,
+                'posted_at' => $v->posted_at,
+                'views' => (int) $v->view_count,
+                'likes' => (int) $v->like_count,
+                'comments' => (int) $v->comment_count,
+                'shares' => (int) $v->share_count,
+            ]),
+            'totals' => $this->stats->totals($connection),
+            'meta' => ['current_page' => $page->currentPage(), 'last_page' => $page->lastPage(), 'total' => $page->total()],
+        ]);
     }
 
     public function destroy(Request $request, int $channel): Response
