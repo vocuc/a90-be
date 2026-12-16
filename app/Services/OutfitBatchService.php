@@ -78,12 +78,13 @@ class OutfitBatchService
      * $lockedHook / $outfitTags (bài kế hoạch lookbook, 2026-11-21): lô có sẵn tiêu đề = hook, hook_locked = true, worker
      * không tạo hook mới và tìm outfit theo $outfitTags. $textTemplateId: template chữ của kênh để worker in hook lên ảnh bìa.
      * $outfitLabels (outfit.texts của bài, 2026-11-24): chữ in lên từng ảnh outfit theo thứ tự ("" = không chữ).
+     * $outfitPicks (2026-12-17): bộ đồ OOTD lệnh lập kế hoạch đã chọn, mỗi ảnh outfit [id chính, id dự phòng...].
      * $outfitMode (bài one_shoe_many_looks): ImageBatch::OUTFIT_MODE_PRODUCT -> worker chọn outfit cùng loại giày, vẽ bằng Flow.
      */
     public function create(User $user, int $count, int $images, bool $insertLogo, string $idempotencyKey, int $workerId,
         ?array $productIds = null, bool $useProduct = true, ?string $lockedHook = null, array $outfitTags = [],
         ?int $textTemplateId = null, ?array $outfitLabels = null, ?string $outfitMode = null, ?array $imageProductIds = null,
-        ?int $channelId = null): array
+        ?int $channelId = null, ?array $outfitPicks = null): array
     {
         $lock = Cache::lock("outfit-batch:{$user->id}", 120);
         $lock->block(30);
@@ -108,7 +109,7 @@ class OutfitBatchService
                 : collect();
             $created = [];
             foreach ($products->values() as $n => $product) {
-                $created[] = DB::transaction(function () use ($user, $product, $images, $insertLogo, $workerId, $creative, $idempotencyKey, $n, $lockedHook, $outfitTags, $textTemplateId, $outfitLabels, $outfitMode, $imageProductIds, $imageProducts, $channelId) {
+                $created[] = DB::transaction(function () use ($user, $product, $images, $insertLogo, $workerId, $creative, $idempotencyKey, $n, $lockedHook, $outfitTags, $textTemplateId, $outfitLabels, $outfitMode, $imageProductIds, $imageProducts, $channelId, $outfitPicks) {
                     $batch = ImageBatch::query()->create([
                         'user_id' => $user->id,
                         'channel_id' => $channelId,
@@ -117,6 +118,8 @@ class OutfitBatchService
                         'outfit_mode' => $product ? $outfitMode : null,
                         ...($lockedHook !== null ? ['title' => $lockedHook, 'hook_locked' => true, 'outfit_tags' => array_values($outfitTags),
                             'text_template_id' => $textTemplateId, 'outfit_labels' => $outfitLabels ? array_values($outfitLabels) : null] : []),
+                        // Chỉ ghi khi có: lô khác không phụ thuộc cột mới
+                        ...($outfitPicks ? ['outfit_picks' => array_values($outfitPicks)] : []),
                     ]);
                     $paths = $product ? $product->images->pluck('path', 'field_key')->all() : [];
                     // Lô "Outfit - theo sản phẩm" (2026-11-24): KHÔNG có ảnh bìa trong lô ($images - 1 ảnh outfit); bìa do

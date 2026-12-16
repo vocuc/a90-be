@@ -63,7 +63,7 @@ class ImageBatch extends Model
 
     protected function casts(): array
     {
-        return ['hook_locked' => 'boolean', 'outfit_tags' => 'array', 'outfit_labels' => 'array', 'stock_used_at' => 'datetime', 'stock_by_worker' => 'boolean'];
+        return ['hook_locked' => 'boolean', 'outfit_tags' => 'array', 'outfit_labels' => 'array', 'outfit_picks' => 'array', 'stock_used_at' => 'datetime', 'stock_by_worker' => 'boolean'];
     }
 
     /** Lô có ảnh gắn sản phẩm $productId (sản phẩm chỉ lưu ở generations.product_id). */

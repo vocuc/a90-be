@@ -403,9 +403,17 @@ class WorkerJobController extends Controller
         return ['outfit_index' => max(1, $index + 1), 'text' => $index >= 0 ? (string) ($batch?->outfit_labels[$index] ?? '') : ''];
     }
 
+    /** @return int[] */
+    private function outfitPicks(?ImageBatch $batch, int $position): array
+    {
+        $index = $position - (ImageBatch::isProductMode($batch?->outfit_mode) ? 1 : 2);
+
+        return $index >= 0 ? array_map('intval', $batch?->outfit_picks[$index] ?? []) : [];
+    }
+
     private function batchInfo(ImageBatchImage $image): array
     {
-        $batch = ImageBatch::query()->find($image->image_batch_id, ['id', 'title', 'hook_locked', 'outfit_tags', 'outfit_labels', 'outfit_mode']);
+        $batch = ImageBatch::query()->find($image->image_batch_id);
 
         return [
             'id' => $image->image_batch_id,
@@ -418,6 +426,9 @@ class WorkerJobController extends Controller
             // kiểu chữ cố định. outfit_index = thứ tự ảnh outfit (1..), text = chữ của ảnh này ("" = không chữ)
             'outfit_labels' => $batch?->outfit_labels ?? [],
             ...$this->outfitText($batch, $image->position),
+            // Bộ đồ OOTD lệnh lập kế hoạch đã chọn cho ảnh này [id chính, id dự phòng...] (2026-12-17): worker CHỈ vẽ các bộ này;
+            // rỗng = worker tự chọn theo hashtag (lô cũ / lô tạo tay / ảnh bìa)
+            'outfit_picks' => $this->outfitPicks($batch, $image->position),
             // 'product' (bài "Outfit - theo sản phẩm", 2026-11-24): chọn outfit OOTD cùng loại giày với product.shoe_type, vẽ
             // bằng Google Flow (ảnh sản phẩm + ảnh gốc outfit), giày đúng theo ảnh sản phẩm; null = lô thường (ChatGPT)
             'outfit_mode' => $batch?->outfit_mode,

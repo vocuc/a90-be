@@ -783,6 +783,66 @@ class ChannelPlanTest extends TestCase
         $this->assertSame($labels, $info['outfit_labels']);
     }
 
+    /** Lệnh tự chọn bộ đồ OOTD cho từng ảnh (outfit.picks, 2026-12-17): lưu theo bài -> lô -> đúng ảnh worker nhận. */
+    public function test_planner_picks_outfits_and_worker_receives_them_per_image(): void
+    {
+        $this->api('POST', "channels/{$this->channel->id}/lineups", ['items' => [['sample_key' => 'one_shoe_many_looks', 'percent' => 100]]])->assertCreated();
+        $this->channel->lineups()->update(['status' => 'approved', 'approved_at' => now()]);
+        [$outfitWorker] = Worker::register('phoi-do-'.Str::random(4), Worker::TYPE_OUTFIT);
+        $outfitWorker->users()->attach($this->shop->id);
+        $gen = fn (array $refs) => (int) preg_replace('/^g(\d+)-o\d+$/', '$1', $refs[0]);
+        $ids = collect(['giaycaogot', 'giaybupbe', 'giaysandal', 'giaythethao'])->map(function ($k, $n) use ($gen) {
+            $p = \App\Models\Product::query()->create(['user_id' => $this->shop->id, 'name' => "SP {$n}", 'tags' => ['kieu' => $k]]);
+            \App\Models\ProductImage::query()->create(['product_id' => $p->id, 'path' => "products/{$n}.png", 'field_key' => 'anh_san_pham', 'position' => 1]);
+            Generation::query()->whereKey($gen($this->images(1)))->update(['product_id' => $p->id]);
+
+            return $p->id;
+        })->all();
+        // Đã vẽ: bộ 700 hôm nay cho sản phẩm 1, bộ 701 cách đây 20 ngày
+        $g = $gen($this->images(1));
+        Generation::query()->whereKey($g)->update(['product_id' => $ids[0], 'outfit_id' => 700]);
+        $g = $gen($this->images(1));
+        Generation::query()->whereKey($g)->update(['product_id' => $ids[0], 'outfit_id' => 701, 'created_at' => now()->subDays(20)]);
+
+        $context = $this->context();
+        $this->assertTrue($context['outfit_picks']);
+        $this->assertSame([700], $context['used_outfits']['recent']);
+        $this->assertSame([700, 701], $context['used_outfits']['by_product'][$ids[0]]);
+
+        $planId = $context['plan']['id'];
+        $pick = fn (int ...$outfits) => array_map(fn ($id) => ['id' => $id, 'title' => "Bộ {$id}"], $outfits);
+        $picks = [$pick(11, 12), $pick(21, 22, 23), $pick(31), $pick(41)];
+        $item = ['slot_index' => 0, 'sample_key' => 'one_shoe_many_looks', 'hook' => 'Mặc quần ống rộng đi giày gì?',
+            'outfit' => ['count' => 5, 'tags' => ['basic', 'quanongrong'], 'product_ids' => $ids, 'picks' => $picks], 'title' => 'Bạn chốt số mấy?', 'hashtags' => [],
+            'cover_template_id' => $this->coverTemplate('tap_chi', ['one_shoe_many_looks'])->id];
+        $errors = fn (array $p) => implode(' ', $this->api('POST', "channels/{$this->channel->id}/plans/{$planId}/items",
+            ['items' => [[...$item, 'outfit' => [...$item['outfit'], 'picks' => $p]]]])->json('data.rejected.0.errors') ?? []);
+        $this->assertStringContainsString('đúng 4 phần tử', $errors([$pick(11)]));
+        $this->assertStringContainsString('lặp bộ đồ', $errors([$pick(11, 12), $pick(12), $pick(31), $pick(41)]));
+        $this->assertStringContainsString('#1 cần 1-3', $errors([$pick(1, 2, 3, 4), $pick(21), $pick(31), $pick(41)]));
+
+        $res = $this->api('POST', "channels/{$this->channel->id}/plans/{$planId}/items", ['items' => [$item]])->assertOk();
+        $this->assertSame([0], $res->json('data.accepted'), json_encode($res->json('data.rejected'), JSON_UNESCAPED_UNICODE));
+        $this->assertSame([700, 11, 21, 31, 41], $this->context()['used_outfits']['recent'], 'Bộ chính của bài đã lập cũng tính là đã dùng');
+
+        // Chủ shop sửa riêng hook: bộ đồ giữ nguyên
+        $itemId = \App\Models\ContentPlanItem::query()->where('plan_id', $planId)->value('id');
+        $this->actingAs($this->shop)->putJson("/api/v1/creator/channels/{$this->channel->id}/plans/{$planId}/items/{$itemId}", ['hook' => 'Quần ống rộng đi giày gì?'])
+            ->assertOk()->assertJsonPath('data.outfit.picks', $picks);
+
+        $this->postJson("/api/v1/creator/channels/{$this->channel->id}/plans/{$planId}/approve")->assertOk();
+        $batch = \App\Models\ImageBatch::query()->findOrFail(SocialPost::query()->where('channel_id', $this->channel->id)->firstOrFail()->image_batch_id);
+        $this->assertSame([[11, 12], [21, 22, 23], [31], [41]], $batch->outfit_picks);
+        $token = $outfitWorker->regenerateToken();
+        $seen = [];
+        for ($i = 0; $i < 4; $i++) {
+            $job = $this->withToken($token)->getJson('/api/v1/worker-jobs')->assertOk()->json('data.batch');
+            $seen[$job['position']] = $job['outfit_picks'];
+        }
+        ksort($seen);
+        $this->assertSame([1 => [11, 12], 2 => [21, 22, 23], 3 => [31], 4 => [41]], $seen);
+    }
+
     public function test_one_shoe_many_looks_uses_one_product_per_outfit_with_history_column(): void
     {
         // Bài "Outfit - theo sản phẩm" (sửa lại 2026-11-24): 4-6 sản phẩm / bài, mỗi ảnh outfit 1 sản phẩm (Flow vẽ đúng giày);

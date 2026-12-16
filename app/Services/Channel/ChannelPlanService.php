@@ -150,6 +150,9 @@ class ChannelPlanService
                 ->map(fn (CoverTemplate $t) => $t->toApi())->filter(fn ($t) => $t['sample_keys'])->values()->all(),
             'video_templates' => VideoTemplate::query()->where('user_id', $channel->user_id)->usable()->orderBy('name')
                 ->get(['id', 'name', 'image_count']),
+            // Lệnh tự chọn bộ đồ OOTD cho từng ảnh (outfit.picks, 2026-12-17): cờ báo A51 đã nhận picks + bộ shop đã dùng để tránh lặp
+            'outfit_picks' => true,
+            'used_outfits' => $this->usedOutfits($channel->user_id),
             'recent_posts' => $this->recentPosts($channel),
             'holidays' => VietnamHolidays::between($from, $to),
             'plan' => $plan ? [
@@ -711,6 +714,9 @@ class ChannelPlanService
         // Bài viết mẫu lấy ảnh bằng LÔ PHỐI ĐỒ mới (vd lookbook): không chọn ảnh có sẵn, chỉ ghi số ảnh + sản phẩm
         if (($sample['image_source'] ?? PostSamples::SOURCE_LIBRARY) === PostSamples::SOURCE_OUTFIT_BATCH) {
             $outfit = $this->validateOutfit($channel, $sample, $raw, $format, $errors);
+            if (! empty($raw['outfit']['picks'])) {
+                $outfit['picks'] = $this->validatePicks($raw['outfit']['picks'], max(0, $outfit['count'] - 1), $errors);
+            }
             $cover = $this->validateCover($channel, $sampleKey, $raw, [], false, $errors);
             if (($sample['cover_collage'] ?? false) && ! ContentJobService::hasWorker($channel->user_id)) {
                 $errors[] = 'Shop chưa được gắn worker dựng nội dung (content-worker), không dựng được bìa bài này.';
@@ -1077,6 +1083,70 @@ class ChannelPlanService
     }
 
     /**
+     * outfit.picks: bộ đồ OOTD lệnh đã chọn, đúng 1 phần tử / ảnh outfit theo thứ tự; mỗi phần tử 1-PICKS_MAX bộ
+     * {id, title}, đầu tiên = bộ chính, sau = dự phòng. Trong 1 bài không bộ nào lặp lại.
+     *
+     * @return array<int, array<int, array{id: int, title: string}>>
+     */
+    private function validatePicks(mixed $raw, int $need, array &$errors): array
+    {
+        $picks = [];
+        foreach (array_values(is_array($raw) ? $raw : []) as $i => $options) {
+            $options = collect(is_array($options) ? $options : [])->filter(fn ($o) => is_array($o) && (int) ($o['id'] ?? 0) > 0)
+                ->map(fn ($o) => ['id' => (int) $o['id'], 'title' => mb_substr(trim((string) ($o['title'] ?? '')), 0, 255)])->values()->all();
+            if (! $options || count($options) > self::PICKS_MAX) {
+                $errors[] = 'outfit.picks #'.($i + 1).' cần 1-'.self::PICKS_MAX.' bộ đồ {id, title} (đầu tiên = bộ chính).';
+            }
+            $picks[] = $options;
+        }
+        if (count($picks) !== $need) {
+            $errors[] = "outfit.picks cần đúng {$need} phần tử (mỗi ảnh outfit 1), đang có ".count($picks).'.';
+        }
+        $ids = array_column(array_merge([], ...$picks), 'id');
+        if (count(array_unique($ids)) !== count($ids)) {
+            $errors[] = 'outfit.picks không được lặp bộ đồ trong 1 bài (kể cả dự phòng).';
+        }
+
+        return $picks;
+    }
+
+    /**
+     * Bộ đồ OOTD shop đã dùng: recent = đã vẽ hoặc đang nằm trong bài kế hoạch (bộ chính) trong OUTFIT_REPEAT_DAYS ngày, mọi
+     * kênh; by_product = mọi bộ đã đi với từng sản phẩm (không lặp bộ cũ của cùng đôi giày).
+     *
+     * @return array{recent: int[], by_product: object}
+     */
+    private function usedOutfits(int $userId): array
+    {
+        $since = now()->subDays(self::OUTFIT_REPEAT_DAYS);
+        $recent = $byProduct = [];
+        $add = function (int $outfit, int $product, bool $isRecent) use (&$recent, &$byProduct) {
+            if ($isRecent) {
+                $recent[$outfit] = true;
+            }
+            if ($product > 0) {
+                $byProduct[$product][$outfit] = true;
+            }
+        };
+        DB::table('generations')->where('user_id', $userId)->whereNotNull('outfit_id')->orderBy('id')
+            ->get(['outfit_id', 'product_id', 'created_at'])
+            ->each(fn ($g) => $add((int) $g->outfit_id, (int) $g->product_id, $g->created_at >= $since->toDateTimeString()));
+        ContentPlanItem::query()->whereHas('plan', fn ($q) => $q->whereIn('status', [ContentPlan::DRAFT, ContentPlan::APPROVED])
+            ->whereHas('channel', fn ($c) => $c->where('user_id', $userId)))
+            ->where('status', '!=', ContentPlanItem::CANCELLED)->where('updated_at', '>=', $since)->whereNotNull('outfit')
+            ->get(['id', 'outfit'])
+            ->each(function (ContentPlanItem $i) use ($add) {
+                foreach ($i->outfit['picks'] ?? [] as $k => $options) {
+                    if (! empty($options[0]['id'])) {
+                        $add((int) $options[0]['id'], (int) ($i->outfit['product_ids'][$k] ?? $i->outfit['product_id'] ?? 0), true);
+                    }
+                }
+            });
+
+        return ['recent' => array_keys($recent), 'by_product' => (object) array_map('array_keys', $byProduct)];
+    }
+
+    /**
      * Bài "1 đôi – nhiều cách phối" (one_shoe_many_styles, a90-fe note/xay-kenh-tiktok/bai-viet-mau/one_shoe_many_styles.txt):
      * outfit.product_id = 1 sản phẩm có tag kieu + ảnh tạo của kênh; outfit.axis = trục (OneShoeLooks); outfit.looks = 3-4
      * {text, tag} theo thứ tự ảnh, tag thuộc bảng của trục, không trùng; outfit.count = số nhãn + 1 (bìa).
@@ -1233,6 +1303,12 @@ class ChannelPlanService
     }
 
     public const OUTFIT_TAGS_MAX = 5;
+
+    /** Số bộ đồ mỗi ảnh trong outfit.picks: 1 bộ chính + tối đa 2 dự phòng. */
+    public const PICKS_MAX = 3;
+
+    /** Bộ đồ shop đã dùng trong số ngày này thì lệnh không chọn lại (như worker phối đồ RECENT_DAYS). */
+    public const OUTFIT_REPEAT_DAYS = 14;
 
     /** Bài "Outfit - theo sản phẩm": số sản phẩm (= số ảnh outfit) mỗi bài. */
     public const PRODUCT_LOOKS_MIN = 4;
@@ -1413,7 +1489,8 @@ class ChannelPlanService
             // "1 đôi – nhiều cách phối": mọi ảnh outfit cùng 1 sản phẩm
             ($outfit['mode'] ?? null) === ImageBatch::OUTFIT_MODE_ONE_SHOE && $productId
                 ? array_fill(0, (int) $outfit['count'] - 1, $productId) : ($outfit['product_ids'] ?? null),
-            $channel->id);
+            $channel->id,
+            isset($outfit['picks']) ? array_map(fn ($p) => array_column($p, 'id'), $outfit['picks']) : null);
 
         return $batches[0] ?? throw new BusinessException('OUTFIT_NO_PRODUCT', 'Không tạo được lô phối đồ.', 422);
     }
