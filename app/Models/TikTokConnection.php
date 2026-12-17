@@ -27,6 +27,7 @@ class TikTokConnection extends Model
             'refresh_token_expires_at' => 'datetime',
             'connected_at' => 'datetime',
             'last_synced_at' => 'datetime',
+            'studio_read_at' => 'datetime',
             'last_error' => 'array',
         ];
     }

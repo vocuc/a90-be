@@ -5,9 +5,12 @@ namespace App\Http\Controllers\Api\V1\Creator;
 use App\Exceptions\BusinessException;
 use App\Http\Controllers\Controller;
 use App\Models\Channel;
+use App\Models\ChannelReview;
 use App\Models\TikTokVideo;
+use App\Services\Channel\ChannelReviewService;
 use App\Services\TikTok\TikTokConnectionService;
 use App\Services\TikTok\TikTokStatsService;
+use App\Services\TikTok\TikTokStudioService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -80,10 +83,43 @@ class ChannelTikTokController extends Controller
                 'likes' => (int) $v->like_count,
                 'comments' => (int) $v->comment_count,
                 'shares' => (int) $v->share_count,
+                'saves' => $v->save_count, // null trở xuống: chưa đọc TikTok Studio
+                'avg_watch' => $v->insight?->avg_watch,
+                'finish_rate' => $v->insight?->finish_rate,
+                'search_rate' => $v->insight?->sources['Search'] ?? null,
             ]),
             'totals' => $this->stats->totals($connection),
             'meta' => ['current_page' => $page->currentPage(), 'last_page' => $page->lastPage(), 'total' => $page->total()],
         ]);
+    }
+
+    /** Phân tích bài trong N ngày theo dạng bài / mẫu bìa / chủ đề / giờ + từ khoá ra view (note/so-lieu-tiktok-studio.txt). */
+    public function analysis(Request $request, int $channel, TikTokStudioService $studio): JsonResponse
+    {
+        $data = $request->validate(['days' => ['nullable', 'integer', 'in:7,15,30,60']]);
+        $connection = $this->find($request, $channel)->tiktokConnection ?? throw BusinessException::tiktokNotConnected();
+
+        return response()->json(['data' => $studio->analysis($connection, (int) ($data['days'] ?? 30))]);
+    }
+
+    /** Kỳ đánh giá gần nhất, null: chưa có (note/so-lieu-tiktok-studio.txt mục 6). */
+    public function review(Request $request, int $channel): JsonResponse
+    {
+        return $this->reviewResponse(ChannelReview::query()->where('channel_id', $this->find($request, $channel)->id)->latest('id')->first());
+    }
+
+    public function decideReview(Request $request, int $channel, int $review, string $decision, ChannelReviewService $reviews): JsonResponse
+    {
+        $channel = $this->find($request, $channel);
+        $model = ChannelReview::query()->where('channel_id', $channel->id)->find($review)
+            ?? throw new BusinessException('NOT_FOUND', 'Không tìm thấy kỳ đánh giá.', 404);
+
+        return $this->reviewResponse($reviews->decide($channel, $model, $decision === 'approve'));
+    }
+
+    private function reviewResponse(?ChannelReview $r): JsonResponse
+    {
+        return response()->json(['data' => $r ? ['id' => $r->id, 'status' => $r->status, 'created_at' => $r->created_at, ...$r->data] : null]);
     }
 
     public function destroy(Request $request, int $channel): Response

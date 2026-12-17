@@ -154,6 +154,8 @@ class ChannelPlanService
             'outfit_picks' => true,
             'used_outfits' => $this->usedOutfits($channel->user_id),
             'recent_posts' => $this->recentPosts($channel),
+            // Đánh giá dạng hook / dạng bài đã duyệt (a90-fe note/so-lieu-tiktok-studio.txt mục 6), null: chưa có
+            'review' => ChannelReviewService::forPlan($channel),
             'holidays' => VietnamHolidays::between($from, $to),
             'plan' => $plan ? [
                 'id' => $plan->id,
@@ -524,7 +526,7 @@ class ChannelPlanService
         $remain = 100 - $floors->sum();
         $order = $raw->map(fn ($v, $k) => [$k, $v - floor($v)])->sortByDesc(1)->pluck(0)->take($remain)->all();
         foreach ($order as $k) {
-            $floors[$k]++;
+            $floors[$k] = $floors[$k] + 1; // Collection không cho ++ trực tiếp
         }
 
         return $rows->map(fn ($i, $k) => [

@@ -71,7 +71,7 @@ class TikTokStatsService
     public function videos(TikTokConnection $connection, string $sort, int $perPage): LengthAwarePaginator
     {
         return $this->withLatestStats($connection)
-            ->select(['tiktok_videos.*', 's.view_count', 's.like_count', 's.comment_count', 's.share_count'])
+            ->select(['tiktok_videos.*', 's.view_count', 's.like_count', 's.comment_count', 's.share_count', 's.save_count'])->with('insight')
             ->when($sort === 'views', fn ($q) => $q->orderByDesc('s.view_count'))
             ->orderByDesc('tiktok_videos.posted_at')->orderByDesc('tiktok_videos.id')
             ->paginate($perPage);
@@ -170,7 +170,7 @@ class TikTokStatsService
      * theo giờ / caption (người dùng chốt 2026-12-15). Chỉ nhận bài của kênh, giờ đăng lệch không quá 1 ngày: caption có thể tự
      * có số trong ngoặc, vd "[2026]".
      */
-    private function matchPosts(TikTokConnection $connection): void
+    public function matchPosts(TikTokConnection $connection): void
     {
         $videos = TikTokVideo::query()->where('open_id', $connection->open_id)->whereNull('social_post_id')
             ->where('posted_at', '>=', now()->subDays(self::days()))->where('caption', 'like', '%[%]%')->get();

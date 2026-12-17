@@ -15,7 +15,7 @@ class TikTokVideoStat extends Model
     {
         return [
             'read_on' => 'date', 'view_count' => 'integer', 'like_count' => 'integer',
-            'comment_count' => 'integer', 'share_count' => 'integer',
+            'comment_count' => 'integer', 'share_count' => 'integer', 'save_count' => 'integer',
         ];
     }
 }

@@ -3,6 +3,7 @@
 use App\Http\Controllers\Api\V1\AiModelController;
 use App\Http\Controllers\Api\V1\AuthController;
 use App\Http\Controllers\Api\V1\ChannelPlanApiController;
+use App\Http\Controllers\Api\V1\ChannelStudioStatsController;
 use App\Http\Controllers\Api\V1\Creator\ChannelContentController;
 use App\Http\Controllers\Api\V1\Creator\ChannelController;
 use App\Http\Controllers\Api\V1\Creator\ChannelTikTokController;
@@ -139,6 +140,10 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
             // Kết nối TikTok để đọc số liệu bài đăng (a90-fe note/test-san-pham-moi.txt mục 2, 3)
             Route::get('channels/{channel}/tiktok', [ChannelTikTokController::class, 'show'])->whereNumber('channel');
             Route::get('channels/{channel}/tiktok/videos', [ChannelTikTokController::class, 'videos'])->whereNumber('channel');
+            Route::get('channels/{channel}/tiktok/analysis', [ChannelTikTokController::class, 'analysis'])->whereNumber('channel');
+            Route::get('channels/{channel}/tiktok/review', [ChannelTikTokController::class, 'review'])->whereNumber('channel');
+            Route::post('channels/{channel}/tiktok/reviews/{review}/{decision}', [ChannelTikTokController::class, 'decideReview'])
+                ->whereNumber(['channel', 'review'])->whereIn('decision', ['approve', 'dismiss']);
             Route::post('channels/{channel}/tiktok/authorize', [ChannelTikTokController::class, 'authorizeUrl'])->whereNumber('channel');
             Route::post('channels/{channel}/tiktok/sync', [ChannelTikTokController::class, 'sync'])->whereNumber('channel');
             Route::delete('channels/{channel}/tiktok', [ChannelTikTokController::class, 'destroy'])->whereNumber('channel');
@@ -292,6 +297,11 @@ Route::put('v1/video-templates/sync', [WorkerVideoTemplateController::class, 'sy
 // shop admin đã gắn cho worker (bỏ token admin, 2026-11-25; a90-fe note/xay-kenh-tiktok/dac-ta-giai-doan-1.txt mục 6.2)
 Route::prefix('v1/channel-plan')->middleware(['throttle:api', 'channel-plan'])->group(function () {
     Route::get('channels/{channel}/context', [ChannelPlanApiController::class, 'context'])->whereNumber('channel');
+    // Số liệu TikTok Studio máy FlowKit đọc 3 ngày / lần + kỳ đánh giá (a90-fe note/so-lieu-tiktok-studio.txt)
+    Route::post('channels/{channel}/studio-stats', [ChannelStudioStatsController::class, 'store'])->whereNumber('channel');
+    Route::get('channels/{channel}/hooks', [ChannelStudioStatsController::class, 'hooks'])->whereNumber('channel');
+    Route::put('channels/{channel}/hooks', [ChannelStudioStatsController::class, 'saveHooks'])->whereNumber('channel');
+    Route::post('channels/{channel}/reviews', [ChannelStudioStatsController::class, 'review'])->whereNumber('channel');
     Route::put('channels/{channel}/persona', [ChannelPlanApiController::class, 'persona'])->whereNumber('channel');
     Route::post('channels/{channel}/lineups', [ChannelPlanApiController::class, 'lineup'])->whereNumber('channel');
     Route::post('channels/{channel}/topics', [ChannelPlanApiController::class, 'topics'])->whereNumber('channel');
