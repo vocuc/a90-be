@@ -86,12 +86,13 @@ class ShippingOrder extends Model
 
     public const GROUP_OTHER = 'other';
 
-    /** Mọi nhóm lọc: trạng thái chưa gửi + đã gửi chưa có mã + nhóm GHN + mã lạ. */
+    /** Mọi nhóm lọc, theo thứ tự tab chủ shop chốt 2026-12-18: nháp, chờ lấy, đang lấy, đã gửi chưa có mã, rồi các nhóm còn lại. */
     public static function groups(): array
     {
-        $local = array_values(array_filter(array_map(fn ($s) => $s->value, ShippingOrderStatus::cases()), fn ($v) => $v !== ShippingOrderStatus::Submitted->value));
+        $first = [ShippingOrderStatus::Draft->value, 'ready_to_pick', 'picking', self::GROUP_SUBMITTED];
+        $rest = [ShippingOrderStatus::Reading->value, ShippingOrderStatus::Failed->value, ...array_keys(self::GHN_GROUPS), self::GROUP_OTHER];
 
-        return [...$local, self::GROUP_SUBMITTED, ...array_keys(self::GHN_GROUPS), self::GROUP_OTHER];
+        return [...$first, ...array_values(array_diff($rest, $first))];
     }
 
     public static function groupOf(string $status, ?string $ghnStatus): string

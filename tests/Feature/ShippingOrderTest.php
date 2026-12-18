@@ -522,7 +522,7 @@ class ShippingOrderTest extends TestCase
         $api = '/api/v1/creator/shipping-orders';
 
         $this->getJson($api)->assertOk()->assertJsonCount(6, 'data')
-            ->assertJsonPath('counts', ['all' => 6, 'draft' => 1, 'submitted' => 1, 'picking' => 2, 'delivered' => 1, 'other' => 1]);
+            ->assertJsonPath('counts', ['all' => 6, 'draft' => 1, 'picking' => 2, 'submitted' => 1, 'delivered' => 1, 'other' => 1]);
         $cases = ['picking' => [$collect->id, $picking->id], 'delivered' => [$delivered->id], 'submitted' => [$noCode->id],
             'other' => [$odd->id], 'draft' => [$draft->id], 'cancel' => []];
         foreach ($cases as $group => $ids) {
