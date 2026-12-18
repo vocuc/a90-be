@@ -51,6 +51,24 @@ class ChannelReviewService
             ->orderByDesc('id')->limit(500)->get(['id', 'hook', 'sample_key']);
     }
 
+    /** @param  array<int, int>  $ids  bài không thuộc kênh thì bỏ qua */
+    public function postLabels(Channel $channel, array $ids): Collection
+    {
+        return SocialPost::query()->where('channel_id', $channel->id)->whereKey($ids)->with('topic:id,name')->orderBy('id')
+            ->get(['id', 'sample_key', 'hook', 'hook_type', 'title', 'topic_id', 'scheduled_at'])
+            ->map(fn (SocialPost $p) => [
+                'id' => $p->id,
+                'scheduled_at' => $p->scheduled_at?->toIso8601String(),
+                'sample_key' => $p->sample_key,
+                'sample_name' => $p->sample_key ? (PostSamples::all()[$p->sample_key]['name'] ?? $p->sample_key) : null,
+                'hook_type' => $p->hook_type,
+                'hook_type_name' => $p->hook_type ? (HookTypes::NAMES[$p->hook_type] ?? $p->hook_type) : null,
+                'topic' => $p->topic?->name,
+                'hook' => $p->hook,
+                'title' => $p->title,
+            ])->values();
+    }
+
     /** @param  array<int, array{post_id: int, type: string}>  $items */
     public function saveHookTypes(Channel $channel, array $items): int
     {

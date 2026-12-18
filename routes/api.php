@@ -302,6 +302,8 @@ Route::prefix('v1/channel-plan')->middleware(['throttle:api', 'channel-plan'])->
     Route::get('channels/{channel}/hooks', [ChannelStudioStatsController::class, 'hooks'])->whereNumber('channel');
     Route::put('channels/{channel}/hooks', [ChannelStudioStatsController::class, 'saveHooks'])->whereNumber('channel');
     Route::post('channels/{channel}/reviews', [ChannelStudioStatsController::class, 'review'])->whereNumber('channel');
+    // Nhãn bài của kênh theo mã (dạng bài, dạng hook, chủ đề, hook) để FlowKit so bài kênh mình với kênh cùng ngành (chỉ đọc)
+    Route::get('channels/{channel}/post-labels', [ChannelStudioStatsController::class, 'postLabels'])->whereNumber('channel');
     Route::put('channels/{channel}/persona', [ChannelPlanApiController::class, 'persona'])->whereNumber('channel');
     Route::post('channels/{channel}/lineups', [ChannelPlanApiController::class, 'lineup'])->whereNumber('channel');
     Route::post('channels/{channel}/topics', [ChannelPlanApiController::class, 'topics'])->whereNumber('channel');

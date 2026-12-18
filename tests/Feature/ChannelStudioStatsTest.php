@@ -188,4 +188,26 @@ class ChannelStudioStatsTest extends TestCase
         $this->actingAs($this->shop)->postJson("{$url}/approve")->assertStatus(409)->assertJsonPath('code', 'LINEUP_CHANGED');
         $this->postJson("{$url}/dismiss")->assertOk()->assertJsonPath('data.status', 'dismissed');
     }
+    public function test_post_labels_only_posts_of_the_channel(): void
+    {
+        $topic = $this->channel->topics()->create(['name' => 'Giày đi chơi Tết', 'source' => 'ai', 'status' => 'active']);
+        $mine = $this->makePost(['sample_key' => 'top_n', 'hook' => 'Top 6 đôi giày đi chúc Tết', 'hook_type' => 'danh_sach',
+            'title' => 'Chốt số mấy?', 'topic_id' => $topic->id]);
+        $plain = $this->makePost(['sample_key' => null, 'hook' => '']);
+        $other = $this->channelFor($this->shop);
+        $foreign = $this->makePost(['channel_id' => $other->id, 'sample_key' => 'top_n', 'hook' => 'Kênh khác']);
+
+        $api = "/api/v1/channel-plan/channels/{$this->channel->id}/post-labels";
+        $this->withToken($this->token)->getJson($api)->assertUnprocessable();
+        $res = $this->getJson($api.'?'.http_build_query(['ids' => [$mine->id, $plain->id, $foreign->id, 999999]]))->assertOk();
+        $this->assertSame([$mine->id, $plain->id], array_column($res->json('data'), 'id'));
+        $res->assertJsonPath('data.0.sample_key', 'top_n')->assertJsonPath('data.0.hook_type', 'danh_sach')
+            ->assertJsonPath('data.0.topic', 'Giày đi chơi Tết')->assertJsonPath('data.0.hook', 'Top 6 đôi giày đi chúc Tết')
+            ->assertJsonPath('data.1.sample_name', null)->assertJsonPath('data.1.hook_type_name', null);
+        $this->assertNotNull($res->json('data.0.sample_name'));
+        $this->assertNotNull($res->json('data.0.hook_type_name'));
+
+        [, $stranger] = Worker::register('dieu-phoi-khac', Worker::TYPE_DISPATCH);
+        $this->withToken($stranger)->getJson($api.'?ids[]='.$mine->id)->assertNotFound();
+    }
 }

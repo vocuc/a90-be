@@ -81,6 +81,14 @@ class ChannelStudioStatsController extends Controller
         return response()->json(['data' => ['saved' => $this->reviews->saveHookTypes($this->channel($request, $channel), $data['items'])]]);
     }
 
+    /** Nhãn của các bài theo mã A51 (máy FlowKit khớp bài TikTok qua "[mã]" đầu nội dung), chỉ đọc. */
+    public function postLabels(Request $request, int $channel): JsonResponse
+    {
+        $data = $request->validate(['ids' => ['required', 'array', 'max:500'], 'ids.*' => ['integer', 'min:1']]);
+
+        return response()->json(['data' => $this->reviews->postLabels($this->channel($request, $channel), $data['ids'])]);
+    }
+
     /** Đọc số xong: tạo kỳ đánh giá. */
     public function review(Request $request, int $channel): JsonResponse
     {
