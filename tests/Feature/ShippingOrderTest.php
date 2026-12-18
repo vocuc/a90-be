@@ -629,13 +629,16 @@ class ShippingOrderTest extends TestCase
         ]);
     }
 
-    public function test_sync_statuses_only_touches_own_submitted_orders_within_20_days(): void
+    public function test_sync_statuses_only_touches_own_unfinished_orders_of_any_age(): void
     {
         $user = $this->connectedCreator();
         $recent = $this->submittedOrder($user, 'RECENT');
         $unchanged = $this->submittedOrder($user, 'SAME', extra: ['ghn_status' => 'delivering', 'shipping_fee' => 41000]);
-        $old = $this->submittedOrder($user, 'OLD', daysAgo: 21);
-        $older = $this->submittedOrder($user, 'D19', daysAgo: 19);
+        $old = $this->submittedOrder($user, 'OLD', daysAgo: 90, extra: ['ghn_status' => 'returning']);
+        $finished = [];
+        foreach (['delivered', 'returned', 'cancel'] as $status) {
+            $finished[$status] = $this->submittedOrder($user, 'DONE-'.$status, extra: ['ghn_status' => $status]);
+        }
         $draft = $this->submittedOrder($user, 'DRAFT', extra: ['status' => 'draft']);
         $others = $this->submittedOrder($this->connectedCreator(), 'OTHER');
 
@@ -644,11 +647,14 @@ class ShippingOrderTest extends TestCase
 
         $this->assertSame('delivering', $recent->fresh()->ghn_status);
         $this->assertSame('delivering', $unchanged->fresh()->ghn_status);
-        $this->assertSame('delivering', $older->fresh()->ghn_status, 'Đơn 19 ngày trước vẫn được cập nhật');
-        foreach ([$old, $draft, $others] as $skipped) {
+        $this->assertSame('delivering', $old->fresh()->ghn_status, 'Đơn cũ chưa xong vẫn được cập nhật');
+        foreach ($finished as $status => $order) {
+            $this->assertSame($status, $order->fresh()->ghn_status);
+        }
+        foreach ([$draft, $others] as $skipped) {
             $this->assertNull($skipped->fresh()->ghn_status);
         }
-        Http::assertNotSent(fn (Request $r) => str_contains($r->url(), 'order_code=OLD')
+        Http::assertNotSent(fn (Request $r) => str_contains($r->url(), 'order_code=DONE')
             || str_contains($r->url(), 'order_code=DRAFT') || str_contains($r->url(), 'order_code=OTHER'));
 
         $this->getJson("/api/v1/creator/shipping-orders/{$recent->id}")->assertJsonPath('data.ghn_status', 'delivering');
@@ -674,6 +680,35 @@ class ShippingOrderTest extends TestCase
 
         $this->actingAs($user)->postJson('/api/v1/creator/shipping-orders/sync-statuses')
             ->assertStatus(422)->assertJson(['code' => 'GHN_ERROR', 'message' => 'Không tìm thấy đơn']);
+    }
+
+    public function test_auto_sync_runs_two_hours_after_the_last_sync_of_each_shop(): void
+    {
+        $user = $this->connectedCreator();
+        $order = $this->submittedOrder($user, 'A');
+        $broken = $this->connectedCreator();
+        $this->submittedOrder($broken, 'BAD');
+        $this->submittedOrder($this->creator(), 'NOGHN'); // chưa kết nối GHN: bỏ qua
+        $details = fn (string $code) => Http::recorded(fn (Request $r) => str_contains($r->url(), "detail?order_code={$code}"))->count();
+
+        // Bấm tay: 2 giờ sau mới tự cập nhật; shop lỗi không chặn shop khác và cũng chờ 2 giờ
+        $this->actingAs($user)->postJson('/api/v1/creator/shipping-orders/sync-statuses')->assertOk();
+        $this->ghnStatus = 'delivered';
+        $this->artisan('shipping:sync-statuses')->assertSuccessful();
+        $this->travel(115)->minutes();
+        $this->artisan('shipping:sync-statuses')->assertSuccessful();
+        $this->assertSame('delivering', $order->fresh()->ghn_status);
+        $this->assertSame([1, 1], [$details('A'), $details('BAD')]);
+
+        $this->travel(6)->minutes();
+        $this->artisan('shipping:sync-statuses')->assertSuccessful();
+        $this->assertSame('delivered', $order->fresh()->ghn_status);
+        $this->assertSame([2, 2, 0], [$details('A'), $details('BAD'), $details('NOGHN')]);
+
+        // Đã giao: không hỏi GHN nữa
+        $this->travel(3)->hours();
+        $this->artisan('shipping:sync-statuses')->assertSuccessful();
+        $this->assertSame(2, $details('A'));
     }
 
     public function test_sync_statuses_requires_ghn_settings(): void

@@ -140,7 +140,7 @@ class ShippingOrderController extends Controller
         return $this->resource($this->orders->submit($request->user(), $order, (int) $data['payment_type_id']));
     }
 
-    /** Lấy lại trạng thái, tiền thu hộ, phí ship từ GHN cho các đơn đã gửi trong 20 ngày gần đây. */
+    /** Lấy lại trạng thái, tiền thu hộ, phí ship từ GHN cho mọi đơn đã gửi, trừ đơn đã giao / đã hoàn / đã huỷ. */
     public function syncStatuses(Request $request): JsonResponse
     {
         return response()->json(['data' => $this->orders->syncStatuses($request->user())]);

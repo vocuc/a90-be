@@ -53,6 +53,9 @@ class ShippingOrder extends Model
 
     public const GHN_CANCELLED = 'cancel';
 
+    /** Trạng thái GHN đã xong (đã giao, đã hoàn hàng, đã huỷ): nút "Cập nhật từ GHN" không hỏi lại nữa. */
+    public const GHN_FINISHED = ['delivered', 'returned', self::GHN_CANCELLED];
+
     /** Mã lý do huỷ GHN nhận từ người gửi (https://developer.ghn.vn/vi/docs/order/cancel). */
     public const CANCEL_REASONS = ['GHN-CO001', 'GHN-CO002', 'GHN-CO003', 'GHN-CANCEL-OTHER'];
 

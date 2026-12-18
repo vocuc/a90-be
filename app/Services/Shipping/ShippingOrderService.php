@@ -9,7 +9,9 @@ use App\Models\ShippingOrder;
 use App\Models\ShippingOrderImage;
 use App\Models\User;
 use App\Services\MediaStorage;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Sleep;
@@ -25,8 +27,8 @@ class ShippingOrderService
     /** Cạnh dài tối đa khi lưu ảnh chat: đủ rõ chữ cho AI đọc ảnh chụp màn hình điện thoại. */
     private const IMAGE_MAX_SIDE = 2400;
 
-    /** Nút "Cập nhật từ GHN": chỉ lấy lại các đơn gửi GHN trong số ngày này. */
-    private const STATUS_SYNC_DAYS = 20; // người dùng đổi 5 -> 20 ngày (2026-12-03)
+    /** Shop không bấm "Cập nhật từ GHN" thì sau ngần này giờ kể từ lần cập nhật cuối máy tự cập nhật. */
+    private const AUTO_SYNC_HOURS = 2;
 
     private const MIME_TYPES = ['webp' => 'image/webp', 'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'png' => 'image/png'];
 
@@ -257,7 +259,8 @@ class ShippingOrderService
     }
 
     /**
-     * Lấy lại trạng thái, tiền thu hộ, phí ship từ GHN cho các đơn đã gửi trong STATUS_SYNC_DAYS ngày gần đây.
+     * Lấy lại trạng thái, tiền thu hộ, phí ship từ GHN cho mọi đơn đã gửi, không giới hạn ngày,
+     * trừ đơn đã giao / đã hoàn hàng / đã huỷ (ShippingOrder::GHN_FINISHED).
      * GHN không trả tiền thu hộ / phí ship của đơn nào thì đơn đó giữ số cũ.
      * Một vài đơn lỗi thì vẫn lưu các đơn còn lại; GHN lỗi toàn bộ (vd token hết hạn) -> 422 lời báo của GHN.
      *
@@ -266,12 +269,7 @@ class ShippingOrderService
     public function syncStatuses(User $user): array
     {
         $ghn = $this->ghn($user);
-        $orders = ShippingOrder::query()
-            ->where('user_id', $user->id)
-            ->where('status', ShippingOrderStatus::Submitted)
-            ->whereNotNull('ghn_order_code')
-            ->where('submitted_at', '>=', now()->subDays(self::STATUS_SYNC_DAYS))
-            ->get();
+        $orders = $this->unfinishedOrders()->where('user_id', $user->id)->get();
 
         $results = $ghn->orderDetails($orders->pluck('ghn_order_code')->all());
         $fees = $ghn->orderFees(array_keys(array_filter($results, is_array(...))));
@@ -304,7 +302,58 @@ class ShippingOrderService
             throw BusinessException::ghnError($errors[0]->getMessage());
         }
 
+        $this->markSynced($user->id);
+
         return ['total' => $orders->count(), 'updated' => $updated, 'failed' => count($errors)];
+    }
+
+    /**
+     * Tự cập nhật các shop còn đơn chưa xong mà đã AUTO_SYNC_HOURS giờ chưa cập nhật (bấm tay cũng tính).
+     * Shop lỗi thì ghi log, chờ lượt sau, không ảnh hưởng shop khác.
+     *
+     * @return int số shop đã cập nhật
+     */
+    public function autoSyncStatuses(): int
+    {
+        $synced = 0;
+        foreach ($this->unfinishedOrders()->distinct()->pluck('user_id') as $userId) {
+            if (Cache::has($this->syncedKey($userId))) {
+                continue;
+            }
+            $user = User::query()->with('creatorProfile')->find($userId);
+            try {
+                if (! $user?->creatorProfile?->hasGhnSettings()) {
+                    continue;
+                }
+                $this->syncStatuses($user);
+                $synced++;
+            } catch (\Throwable $e) {
+                Log::warning('GHN auto sync failed', ['user' => $userId, 'message' => $e->getMessage()]);
+                $this->markSynced($userId);
+            }
+        }
+
+        return $synced;
+    }
+
+    /** Đơn đã gửi GHN mà chưa giao / hoàn / huỷ xong. */
+    private function unfinishedOrders(): Builder
+    {
+        return ShippingOrder::query()
+            ->where('status', ShippingOrderStatus::Submitted)
+            ->whereNotNull('ghn_order_code')
+            // Đơn chưa có trạng thái GHN (null) vẫn phải lấy: NOT IN của SQL bỏ qua null
+            ->where(fn ($q) => $q->whereNull('ghn_status')->orWhereNotIn('ghn_status', ShippingOrder::GHN_FINISHED));
+    }
+
+    private function markSynced(int $userId): void
+    {
+        Cache::put($this->syncedKey($userId), true, now()->addHours(self::AUTO_SYNC_HOURS));
+    }
+
+    private function syncedKey(int $userId): string
+    {
+        return "ghn-orders-synced:{$userId}";
     }
 
     /** Xoá được cả đơn đang đọc ảnh (job gặp đơn đã xoá thì bỏ qua). */
