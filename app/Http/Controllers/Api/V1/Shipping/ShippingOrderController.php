@@ -24,19 +24,31 @@ class ShippingOrderController extends Controller
     {
         $data = $request->validate([
             'status' => ['nullable', Rule::enum(ShippingOrderStatus::class)],
+            'group' => ['nullable', Rule::in(ShippingOrder::groups())], // nhóm lọc theo trạng thái GHN (ShippingOrder::GHN_GROUPS)
             'phone' => ['nullable', 'string', 'max:30'],
             'per_page' => ['nullable', 'integer', 'min:1', 'max:50'],
         ]);
-
-        $orders = ShippingOrder::query()
+        $base = ShippingOrder::query()
             ->where('user_id', $request->user()->id)
+            ->when($data['phone'] ?? null, fn ($q, $phone) => $q->phoneMatches($phone));
+
+        $orders = (clone $base)
             ->when($data['status'] ?? null, fn ($q, $status) => $q->where('status', $status))
-            ->when($data['phone'] ?? null, fn ($q, $phone) => $q->phoneMatches($phone))
+            ->when($data['group'] ?? null, fn ($q, $group) => $q->inGroup($group))
             ->with('images')
             ->latest('id')
             ->paginate($data['per_page'] ?? 20);
 
-        return ShippingOrderResource::collection($orders);
+        // Số đơn từng nhóm (theo ô tìm SĐT, không theo nhóm đang chọn) cho các tab lọc
+        $counts = [];
+        foreach ($base->toBase()->selectRaw('status, ghn_status, count(*) as total')->groupBy('status', 'ghn_status')->get() as $row) {
+            $group = ShippingOrder::groupOf($row->status, $row->ghn_status);
+            $counts[$group] = ($counts[$group] ?? 0) + (int) $row->total;
+        }
+
+        $counts = array_filter(array_map(fn ($g) => $counts[$g] ?? 0, array_combine(ShippingOrder::groups(), ShippingOrder::groups()))); // thứ tự cố định
+
+        return ShippingOrderResource::collection($orders)->additional(['counts' => ['all' => array_sum($counts), ...$counts]]);
     }
 
     public function show(Request $request, int $order): ShippingOrderResource

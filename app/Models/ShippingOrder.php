@@ -56,6 +56,61 @@ class ShippingOrder extends Model
     /** Mã lý do huỷ GHN nhận từ người gửi (https://developer.ghn.vn/vi/docs/order/cancel). */
     public const CANCEL_REASONS = ['GHN-CO001', 'GHN-CO002', 'GHN-CO003', 'GHN-CANCEL-OTHER'];
 
+    /**
+     * Nhóm lọc trang danh sách: đơn chưa gửi theo trạng thái của mình, đơn đã gửi theo trạng thái GHN, các mã GHN cùng chữ
+     * gộp 1 nhóm như nhãn ở FE (https://developer.ghn.vn/en/docs/master-data/order-status.md).
+     * Đã gửi mà chưa có mã GHN -> "submitted"; mã GHN chưa có trong bảng -> "other".
+     */
+    public const GHN_GROUPS = [
+        'ready_to_pick' => ['ready_to_pick'],
+        'picking' => ['picking', 'money_collect_picking'],
+        'picked' => ['picked'],
+        'storing' => ['storing'],
+        'sorting' => ['sorting'],
+        'transporting' => ['transporting'],
+        'delivering' => ['delivering', 'money_collect_delivering'],
+        'delivered' => ['delivered'],
+        'delivery_fail' => ['delivery_fail'],
+        'waiting_to_return' => ['waiting_to_return', 'return'],
+        'returning' => ['return_transporting', 'return_sorting', 'returning'],
+        'return_fail' => ['return_fail'],
+        'returned' => ['returned'],
+        'cancel' => ['cancel'],
+        'exception' => ['exception'],
+        'lost' => ['lost'],
+        'damage' => ['damage'],
+        'scrap' => ['scrap'],
+    ];
+
+    public const GROUP_SUBMITTED = 'submitted';
+
+    public const GROUP_OTHER = 'other';
+
+    /** Mọi nhóm lọc: trạng thái chưa gửi + đã gửi chưa có mã + nhóm GHN + mã lạ. */
+    public static function groups(): array
+    {
+        $local = array_values(array_filter(array_map(fn ($s) => $s->value, ShippingOrderStatus::cases()), fn ($v) => $v !== ShippingOrderStatus::Submitted->value));
+
+        return [...$local, self::GROUP_SUBMITTED, ...array_keys(self::GHN_GROUPS), self::GROUP_OTHER];
+    }
+
+    public static function groupOf(string $status, ?string $ghnStatus): string
+    {
+        if ($status !== ShippingOrderStatus::Submitted->value) {
+            return $status;
+        }
+        if ($ghnStatus === null || $ghnStatus === '') {
+            return self::GROUP_SUBMITTED;
+        }
+        foreach (self::GHN_GROUPS as $group => $codes) {
+            if (in_array($ghnStatus, $codes, true)) {
+                return $group;
+            }
+        }
+
+        return self::GROUP_OTHER;
+    }
+
     /** Các trường AI có thể đánh dấu "không chắc" (FE tô vàng). */
     public const AI_FIELDS = ['to_name', 'to_phone', 'to_address', 'to_province_id', 'to_district_id', 'to_ward_code', 'cod_amount'];
 
@@ -80,6 +135,19 @@ class ShippingOrder extends Model
     public function codFailedAmount(): int
     {
         return (int) $this->payment_type_id === self::BUYER_PAYS ? self::COD_FAILED_AMOUNT : 0;
+    }
+
+    /** Lọc theo 1 nhóm của groups(). */
+    public function scopeInGroup(Builder $query, string $group): void
+    {
+        $submitted = ShippingOrderStatus::Submitted->value;
+        match (true) {
+            $group === self::GROUP_SUBMITTED => $query->where('status', $submitted)->where(fn ($q) => $q->whereNull('ghn_status')->orWhere('ghn_status', '')),
+            $group === self::GROUP_OTHER => $query->where('status', $submitted)->where('ghn_status', '!=', '')
+                ->whereNotIn('ghn_status', array_merge(...array_values(self::GHN_GROUPS))),
+            isset(self::GHN_GROUPS[$group]) => $query->where('status', $submitted)->whereIn('ghn_status', self::GHN_GROUPS[$group]),
+            default => $query->where('status', $group),
+        };
     }
 
     /** Tìm theo số điện thoại người nhận: so với các số cuối, nhập đủ số thì khớp cả số. Nhận cả +84, dấu cách. */

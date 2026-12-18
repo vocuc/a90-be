@@ -508,6 +508,32 @@ class ShippingOrderTest extends TestCase
         $this->getJson('/api/v1/creator/shipping-orders?phone=696&status=draft')->assertOk()->assertJsonCount(0, 'data');
     }
 
+    public function test_list_filters_and_counts_by_ghn_group(): void
+    {
+        $user = $this->connectedCreator();
+        $picking = $this->submittedOrder($user, 'A', extra: ['ghn_status' => 'picking', 'to_phone' => '0900000001']);
+        $collect = $this->submittedOrder($user, 'B', extra: ['ghn_status' => 'money_collect_picking', 'to_phone' => '0900000002']);
+        $delivered = $this->submittedOrder($user, 'C', extra: ['ghn_status' => 'delivered', 'to_phone' => '0900000001']);
+        $noCode = $this->submittedOrder($user, 'D');
+        $odd = $this->submittedOrder($user, 'E', extra: ['ghn_status' => 'ma_moi']);
+        $draft = $this->submittedOrder($user, 'F', extra: ['status' => 'draft', 'ghn_order_code' => null]);
+        $this->submittedOrder($this->connectedCreator(), 'G', extra: ['ghn_status' => 'picking']);
+        $this->actingAs($user);
+        $api = '/api/v1/creator/shipping-orders';
+
+        $this->getJson($api)->assertOk()->assertJsonCount(6, 'data')
+            ->assertJsonPath('counts', ['all' => 6, 'draft' => 1, 'submitted' => 1, 'picking' => 2, 'delivered' => 1, 'other' => 1]);
+        $cases = ['picking' => [$collect->id, $picking->id], 'delivered' => [$delivered->id], 'submitted' => [$noCode->id],
+            'other' => [$odd->id], 'draft' => [$draft->id], 'cancel' => []];
+        foreach ($cases as $group => $ids) {
+            $this->assertSame($ids, $this->getJson("{$api}?group={$group}")->assertOk()->json('data.*.id'), "group={$group}");
+        }
+        // Đếm theo ô tìm SĐT, không theo nhóm đang chọn
+        $this->getJson("{$api}?group=delivered&phone=0001")->assertOk()->assertJsonCount(1, 'data')
+            ->assertJsonPath('counts', ['all' => 2, 'picking' => 1, 'delivered' => 1]);
+        $this->getJson("{$api}?group=khong_co")->assertUnprocessable();
+    }
+
     // ---- Gửi GHN ----
 
     public function test_submit_creates_ghn_order_with_names_and_locks_the_order(): void
