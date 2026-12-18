@@ -13,7 +13,7 @@ class SyncShippingOrders extends Command
 
     public function handle(ShippingOrderService $orders): int
     {
-        $this->info("Đã cập nhật đơn GHN của {$orders->autoSyncStatuses()} shop.");
+        $this->info("Đã xếp hàng cập nhật đơn GHN của {$orders->autoSyncStatuses()} shop.");
 
         return self::SUCCESS;
     }

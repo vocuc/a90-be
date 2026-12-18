@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Jobs\ReadShippingOrderImages;
+use App\Jobs\SyncShippingOrder;
 use App\Models\ShippingOrder;
 use App\Models\User;
 use App\Services\Shipping\AddressJobService;
@@ -12,6 +13,7 @@ use App\Services\Shipping\ShippingOrderReader;
 use App\Services\Shipping\ShippingOrderService;
 use Illuminate\Http\Client\Request;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Sleep;
@@ -643,7 +645,7 @@ class ShippingOrderTest extends TestCase
         $others = $this->submittedOrder($this->connectedCreator(), 'OTHER');
 
         $this->actingAs($user)->postJson('/api/v1/creator/shipping-orders/sync-statuses')
-            ->assertOk()->assertExactJson(['data' => ['total' => 3, 'updated' => 2, 'failed' => 0]]);
+            ->assertStatus(202)->assertExactJson(['data' => ['running' => false, 'total' => 3, 'done' => 3, 'updated' => 2, 'failed' => 0, 'error' => null]]);
 
         $this->assertSame('delivering', $recent->fresh()->ghn_status);
         $this->assertSame('delivering', $unchanged->fresh()->ghn_status);
@@ -667,7 +669,7 @@ class ShippingOrderTest extends TestCase
         $bad = $this->submittedOrder($user, 'BAD', extra: ['ghn_status' => 'picking']);
 
         $this->actingAs($user)->postJson('/api/v1/creator/shipping-orders/sync-statuses')
-            ->assertOk()->assertExactJson(['data' => ['total' => 2, 'updated' => 1, 'failed' => 1]]);
+            ->assertStatus(202)->assertExactJson(['data' => ['running' => false, 'total' => 2, 'done' => 2, 'updated' => 1, 'failed' => 1, 'error' => null]]);
 
         $this->assertSame('delivering', $good->fresh()->ghn_status);
         $this->assertSame('picking', $bad->fresh()->ghn_status);
@@ -679,7 +681,49 @@ class ShippingOrderTest extends TestCase
         $this->submittedOrder($user, 'BAD');
 
         $this->actingAs($user)->postJson('/api/v1/creator/shipping-orders/sync-statuses')
-            ->assertStatus(422)->assertJson(['code' => 'GHN_ERROR', 'message' => 'Không tìm thấy đơn']);
+            ->assertStatus(202)->assertJson(['data' => ['running' => false, 'failed' => 1, 'error' => 'Không tìm thấy đơn']]);
+    }
+
+    public function test_sync_statuses_queues_one_order_at_a_time(): void
+    {
+        Queue::fake();
+        $user = $this->connectedCreator();
+        $ids = array_map(fn ($code) => $this->submittedOrder($user, $code)->id, ['A', 'B', 'C']);
+        $url = '/api/v1/creator/shipping-orders/sync-statuses';
+        $progress = fn (array $p) => $this->getJson($url)->assertOk()->assertJson(['data' => $p]);
+        $last = fn () => Queue::pushed(SyncShippingOrder::class)->last();
+        $run = fn () => $last()->handle(app(ShippingOrderService::class));
+
+        // Bấm 2 lần: chỉ 1 lượt, chưa gọi GHN trong request
+        $this->actingAs($user);
+        $this->getJson($url)->assertOk()->assertExactJson(['data' => null]);
+        $this->postJson($url)->assertStatus(202)->assertJson(['data' => ['running' => true, 'total' => 3, 'done' => 0]]);
+        $this->postJson($url)->assertStatus(202)->assertJson(['data' => ['running' => true, 'total' => 3]]);
+        Queue::assertPushed(SyncShippingOrder::class, 1);
+        $this->assertSame($ids, $last()->orderIds);
+        Http::assertNothingSent();
+
+        // Đơn khác đang được cập nhật: chờ, không làm cùng lúc
+        $lock = Cache::lock(SyncShippingOrder::LOCK, 60);
+        $lock->get();
+        $run();
+        Http::assertNothingSent();
+        $this->assertSame($ids, $last()->orderIds);
+        $this->assertNotNull($last()->delay);
+        $lock->release();
+
+        // Mỗi job đúng 1 đơn rồi xếp các đơn còn lại
+        $run();
+        $this->assertSame(1, ShippingOrder::query()->where('ghn_status', 'delivering')->count());
+        $this->assertSame(array_slice($ids, 1), $last()->orderIds);
+        $progress(['running' => true, 'done' => 1, 'updated' => 1]);
+
+        // Job hỏng bất ngờ: bỏ qua đơn đó, vẫn làm tiếp đơn sau
+        $last()->failed(null);
+        $this->assertSame([$ids[2]], $last()->orderIds);
+        $run();
+        $progress(['running' => false, 'total' => 3, 'done' => 3, 'updated' => 2, 'failed' => 1, 'error' => null]);
+        Queue::assertPushed(SyncShippingOrder::class, 4);
     }
 
     public function test_auto_sync_runs_two_hours_after_the_last_sync_of_each_shop(): void
@@ -692,7 +736,7 @@ class ShippingOrderTest extends TestCase
         $details = fn (string $code) => Http::recorded(fn (Request $r) => str_contains($r->url(), "detail?order_code={$code}"))->count();
 
         // Bấm tay: 2 giờ sau mới tự cập nhật; shop lỗi không chặn shop khác và cũng chờ 2 giờ
-        $this->actingAs($user)->postJson('/api/v1/creator/shipping-orders/sync-statuses')->assertOk();
+        $this->actingAs($user)->postJson('/api/v1/creator/shipping-orders/sync-statuses')->assertStatus(202);
         $this->ghnStatus = 'delivered';
         $this->artisan('shipping:sync-statuses')->assertSuccessful();
         $this->travel(115)->minutes();
@@ -872,12 +916,12 @@ class ShippingOrderTest extends TestCase
 
         // GHN không trả phí và tiền thu hộ: giữ số cũ
         $this->ghnFees = [0];
-        $this->postJson($url)->assertOk()->assertExactJson(['data' => ['total' => 1, 'updated' => 0, 'failed' => 0]]);
+        $this->postJson($url)->assertStatus(202)->assertExactJson(['data' => ['running' => false, 'total' => 1, 'done' => 1, 'updated' => 0, 'failed' => 0, 'error' => null]]);
         $this->assertSame([33000, 350000], [$order->fresh()->shipping_fee, $order->fresh()->cod_amount]);
 
         // Trạng thái không đổi nhưng phí, tiền thu hộ đổi (kể cả bỏ thu hộ)
         $this->ghnCod = 0;
-        $this->postJson($url)->assertOk()->assertExactJson(['data' => ['total' => 1, 'updated' => 1, 'failed' => 0]]);
+        $this->postJson($url)->assertStatus(202)->assertExactJson(['data' => ['running' => false, 'total' => 1, 'done' => 1, 'updated' => 1, 'failed' => 0, 'error' => null]]);
         $this->assertSame([41000, 0], [$order->fresh()->shipping_fee, $order->fresh()->cod_amount]);
     }
 

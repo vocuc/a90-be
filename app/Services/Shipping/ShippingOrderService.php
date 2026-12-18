@@ -4,6 +4,7 @@ namespace App\Services\Shipping;
 
 use App\Enums\ShippingOrderStatus;
 use App\Exceptions\BusinessException;
+use App\Jobs\SyncShippingOrder;
 use App\Models\CreatorProfile;
 use App\Models\ShippingOrder;
 use App\Models\ShippingOrderImage;
@@ -15,6 +16,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Sleep;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -29,6 +31,9 @@ class ShippingOrderService
 
     /** Shop không bấm "Cập nhật từ GHN" thì sau ngần này giờ kể từ lần cập nhật cuối máy tự cập nhật. */
     private const AUTO_SYNC_HOURS = 2;
+
+    /** Giữ tiến độ của lượt cập nhật; quá ngần này phút không nhúc nhích thì coi như lượt đã hỏng, bấm lại được. */
+    private const SYNC_PROGRESS_MINUTES = 30;
 
     private const MIME_TYPES = ['webp' => 'image/webp', 'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'png' => 'image/png'];
 
@@ -259,59 +264,109 @@ class ShippingOrderService
     }
 
     /**
-     * Lấy lại trạng thái, tiền thu hộ, phí ship từ GHN cho mọi đơn đã gửi, không giới hạn ngày,
-     * trừ đơn đã giao / đã hoàn hàng / đã huỷ (ShippingOrder::GHN_FINISHED).
-     * GHN không trả tiền thu hộ / phí ship của đơn nào thì đơn đó giữ số cũ.
-     * Một vài đơn lỗi thì vẫn lưu các đơn còn lại; GHN lỗi toàn bộ (vd token hết hạn) -> 422 lời báo của GHN.
+     * Xếp hàng lấy lại trạng thái, tiền thu hộ, phí ship từ GHN cho mọi đơn đã gửi, không giới hạn ngày, trừ đơn
+     * đã giao / đã hoàn hàng / đã huỷ (ShippingOrder::GHN_FINISHED). Job SyncShippingOrder làm lần lượt từng đơn.
+     * Lượt trước chưa xong thì không xếp thêm, trả về tiến độ của lượt đó.
      *
-     * @return array{total: int, updated: int, failed: int} updated: số đơn có thay đổi
+     * @return array{running: bool, total: int, done: int, updated: int, failed: int, error: string|null}
      */
-    public function syncStatuses(User $user): array
+    public function startSync(User $user): array
     {
-        $ghn = $this->ghn($user);
-        $orders = $this->unfinishedOrders()->where('user_id', $user->id)->get();
+        $this->ghn($user); // chưa kết nối GHN thì báo ngay
 
-        $results = $ghn->orderDetails($orders->pluck('ghn_order_code')->all());
-        $fees = $ghn->orderFees(array_keys(array_filter($results, is_array(...))));
+        $current = $this->syncProgress($user->id);
+        if ($current && $current['running']) {
+            return $current;
+        }
 
-        $updated = 0;
-        $errors = [];
-        foreach ($orders as $order) {
-            $result = $results[$order->ghn_order_code];
-            if ($result instanceof GhnException) {
-                $errors[] = $result;
-
-                continue;
-            }
-            $fee = $fees[$order->ghn_order_code];
-            if (! is_int($fee)) {
-                Log::warning('GHN returned no shipping fee', ['order' => $order->id, 'ghn_status' => $result['status'], 'message' => $fee?->getMessage()]);
-            }
-            $order->fill([
-                'ghn_status' => $result['status'],
-                'cod_amount' => $result['cod_amount'] ?? $order->cod_amount,
-                'shipping_fee' => is_int($fee) ? $fee : $order->shipping_fee,
-            ]);
-            if ($order->isDirty()) {
-                $order->save();
-                $updated++;
+        $ids = $this->unfinishedOrders()->where('user_id', $user->id)->orderBy('id')->pluck('id')->all();
+        $run = ['id' => (string) Str::uuid(), 'running' => $ids !== [], 'total' => count($ids), 'done' => 0, 'updated' => 0, 'failed' => 0, 'error' => null];
+        Cache::forget($this->progressKey($user->id));
+        // add: 2 lần bấm cùng lúc chỉ 1 lượt được xếp hàng
+        if (Cache::add($this->progressKey($user->id), $run, now()->addMinutes(self::SYNC_PROGRESS_MINUTES))) {
+            $this->markSynced($user->id);
+            if ($ids) {
+                SyncShippingOrder::dispatch($user->id, $run['id'], $ids);
             }
         }
 
-        if ($errors && count($errors) === $orders->count()) {
-            throw BusinessException::ghnError($errors[0]->getMessage());
+        return $this->syncProgress($user->id);
+    }
+
+    /** Tiến độ lượt cập nhật đang chạy / vừa xong, null = không có. error: lời báo của GHN khi mọi đơn đều lỗi. */
+    public function syncProgress(int $userId): ?array
+    {
+        $run = Cache::get($this->progressKey($userId));
+
+        return $run ? array_diff_key($run, ['id' => true]) : null;
+    }
+
+    /** Lượt này còn là lượt hiện tại của shop không (đã bị lượt khác thay / xoá cache thì job cũ dừng). */
+    public function isCurrentSync(int $userId, string $runId): bool
+    {
+        return (Cache::get($this->progressKey($userId))['id'] ?? null) === $runId;
+    }
+
+    /**
+     * Cập nhật 1 đơn từ GHN. GHN không trả tiền thu hộ / phí ship thì giữ số cũ.
+     *
+     * @return bool đơn có thay đổi
+     *
+     * @throws GhnException|BusinessException
+     */
+    public function syncOrder(int $userId, int $orderId): bool
+    {
+        // Đơn có thể đã được huỷ / giao xong trong lúc chờ tới lượt
+        $order = $this->unfinishedOrders()->where('user_id', $userId)->find($orderId);
+        if (! $order) {
+            return false;
+        }
+        $ghn = $this->ghn($order->user);
+        $detail = $ghn->orderDetail($order->ghn_order_code);
+
+        $fee = $message = null;
+        try {
+            $fee = $ghn->orderFee($order->ghn_order_code);
+        } catch (GhnException $e) {
+            $message = $e->getMessage();
+        }
+        if ($fee === null) {
+            Log::warning('GHN returned no shipping fee', ['order' => $order->id, 'ghn_status' => $detail['status'], 'message' => $message]);
         }
 
-        $this->markSynced($user->id);
+        $order->fill([
+            'ghn_status' => $detail['status'],
+            'cod_amount' => $detail['cod_amount'] ?? $order->cod_amount,
+            'shipping_fee' => $fee ?? $order->shipping_fee,
+        ]);
+        $changed = $order->isDirty();
+        $order->save();
 
-        return ['total' => $orders->count(), 'updated' => $updated, 'failed' => count($errors)];
+        return $changed;
+    }
+
+    /** Ghi nhận xong 1 đơn của lượt; hết đơn thì kết thúc lượt. */
+    public function recordSync(int $userId, bool $changed, ?string $error, bool $last): void
+    {
+        $run = Cache::get($this->progressKey($userId));
+        if (! $run) {
+            return;
+        }
+        $run['done']++;
+        $run['updated'] += $changed ? 1 : 0;
+        $run['failed'] += $error === null ? 0 : 1;
+        $run['running'] = ! $last;
+        // Chỉ báo lỗi chung khi mọi đơn đều lỗi (vd token hết hạn)
+        $run['error'] = $last && $run['failed'] === $run['total'] ? $error : null;
+        Cache::put($this->progressKey($userId), $run, now()->addMinutes(self::SYNC_PROGRESS_MINUTES));
+        $this->markSynced($userId);
     }
 
     /**
      * Tự cập nhật các shop còn đơn chưa xong mà đã AUTO_SYNC_HOURS giờ chưa cập nhật (bấm tay cũng tính).
      * Shop lỗi thì ghi log, chờ lượt sau, không ảnh hưởng shop khác.
      *
-     * @return int số shop đã cập nhật
+     * @return int số shop đã xếp hàng
      */
     public function autoSyncStatuses(): int
     {
@@ -325,7 +380,7 @@ class ShippingOrderService
                 if (! $user?->creatorProfile?->hasGhnSettings()) {
                     continue;
                 }
-                $this->syncStatuses($user);
+                $this->startSync($user);
                 $synced++;
             } catch (\Throwable $e) {
                 Log::warning('GHN auto sync failed', ['user' => $userId, 'message' => $e->getMessage()]);
@@ -349,6 +404,11 @@ class ShippingOrderService
     private function markSynced(int $userId): void
     {
         Cache::put($this->syncedKey($userId), true, now()->addHours(self::AUTO_SYNC_HOURS));
+    }
+
+    private function progressKey(int $userId): string
+    {
+        return "ghn-orders-sync:{$userId}";
     }
 
     private function syncedKey(int $userId): string
