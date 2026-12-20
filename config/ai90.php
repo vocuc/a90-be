@@ -38,8 +38,8 @@ return [
         // Bật: người dùng thấy công tắc khi tạo bài và nút "Viết lại bằng AI". Tắt: chỉ tự nhập.
         // TIKTOK_AI_CONTENT: tên cũ, vẫn đọc để không phải sửa .env đang chạy.
         'ai_content' => (bool) env('SOCIAL_AI_CONTENT', env('TIKTOK_AI_CONTENT', false)),
-        // AI chọn tối đa số hashtag này, chỉ trong kho hashtag của shop.
-        'ai_max_hashtags' => 5,
+        // AI chọn tối đa số hashtag này, chỉ trong kho hashtag của shop. 4 + mã bài "#BM<id>" = 5, mức tối đa của TikTok.
+        'ai_max_hashtags' => 4,
         // Số ảnh đầu của bài (ảnh bìa trước) gửi cho AI xem.
         'ai_max_images' => 4,
         // Bài kẹt ở bước AI viết nội dung quá số phút này (social:sweep) thì dùng nội dung mặc định và hoàn phí.

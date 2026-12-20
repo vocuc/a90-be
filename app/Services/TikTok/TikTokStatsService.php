@@ -166,19 +166,21 @@ class TikTokStatsService
     }
 
     /**
-     * Gắn bài TikTok với bài A51 theo "[ID bài]" trong caption (SocialPost::tiktokContent). Không có ID thì bỏ qua, KHÔNG đoán
+     * Gắn bài TikTok với bài A51 theo hashtag "#BM<id>" trong caption (SocialPost::tiktokHashtags); bài đăng trước 2026-12-20 có
+     * "[ID bài]" đầu nội dung, vẫn nhận. Không có ID thì bỏ qua, KHÔNG đoán
      * theo giờ / caption (người dùng chốt 2026-12-15). Chỉ nhận bài của kênh, giờ đăng lệch không quá 1 ngày: caption có thể tự
      * có số trong ngoặc, vd "[2026]".
      */
     public function matchPosts(TikTokConnection $connection): void
     {
         $videos = TikTokVideo::query()->where('open_id', $connection->open_id)->whereNull('social_post_id')
-            ->where('posted_at', '>=', now()->subDays(self::days()))->where('caption', 'like', '%[%]%')->get();
+            ->where('posted_at', '>=', now()->subDays(self::days()))
+            ->where(fn ($q) => $q->where('caption', 'like', '%#'.SocialPost::CODE_PREFIX.'%')->orWhere('caption', 'like', '%[%]%'))->get();
         foreach ($videos as $video) {
-            if (! preg_match_all('/\[(\d{1,12})\]/', $video->caption, $m)) {
+            if (! preg_match_all('/#'.SocialPost::CODE_PREFIX.'(\d{1,12})(?!\w)|\[(\d{1,12})\]/iu', $video->caption, $m)) {
                 continue;
             }
-            $post = SocialPost::query()->whereKey(array_map('intval', $m[1]))
+            $post = SocialPost::query()->whereKey(array_map('intval', array_filter([...$m[1], ...$m[2]])))
                 ->where('channel_id', $connection->channel_id)
                 ->whereBetween('published_at', [$video->posted_at->copy()->subDay(), $video->posted_at->copy()->addDay()])
                 ->whereNotIn('id', TikTokVideo::query()->whereNotNull('social_post_id')->select('social_post_id'))

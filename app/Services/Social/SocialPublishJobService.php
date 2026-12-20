@@ -186,9 +186,9 @@ class SocialPublishJobService
     public function request(SocialPublishJob $job): array
     {
         $post = $job->post()->with(['images.output', 'product'])->firstOrFail();
-        $hashtags = $post->hashtags ?? [];
-        // TikTok: nội dung mở đầu bằng "[ID bài]". Worker điện thoại ghép lại từ content + hashtag nên cả 2 trường đều có ID
-        $content = in_array(SocialPlatform::Tiktok->value, $job->platforms ?? [], true) ? $post->tiktokContent() : (string) $post->content;
+        // TikTok: thêm hashtag mã bài "#BM<id>". Worker điện thoại ghép lại từ content + hashtags nên cả hashtags lẫn description đều có mã
+        $hashtags = in_array(SocialPlatform::Tiktok->value, $job->platforms ?? [], true) ? $post->tiktokHashtags() : ($post->hashtags ?? []);
+        $content = (string) $post->content;
 
         return [
             'post_id' => $post->id,

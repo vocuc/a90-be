@@ -175,21 +175,27 @@ class ChannelTikTokTest extends TestCase
         $channel = $this->channelFor($owner);
         $this->connectionFor($channel);
         $at = now()->subDay()->startOfMinute();
-        // Giờ lệch 3 tiếng, caption khác hẳn: vẫn gắn được nhờ [ID]
+        // Giờ lệch 3 tiếng, caption khác hẳn: vẫn gắn được nhờ #BM<id> (bài cũ: [ID])
         $post = $this->publishedPost($channel, $at->copy()->addHours(3));
+        $old = $this->publishedPost($channel, $at->copy()->addHours(3));
         $other = $this->publishedPost($this->channelFor($owner), $at);
-        $this->assertSame("[{$post->id}]", $post->tiktokContent());
-        $this->assertSame("[{$post->id}] Đôi này xinh", $post->fill(['content' => 'Đôi này xinh'])->tiktokContent());
+        $code = "BM{$post->id}";
+        $this->assertSame([$code], $post->fill(['hashtags' => null])->tiktokHashtags());
+        $this->assertSame(['a', 'b', $code], $post->fill(['hashtags' => ['a', 'b']])->tiktokHashtags());
+        // TikTok giữ 5 hashtag: cắt còn 4 + mã bài
+        $this->assertSame(['a', 'b', 'c', 'd', $code], $post->fill(['hashtags' => ['a', 'b', 'c', 'd', 'e', 'f']])->tiktokHashtags());
         // Vượt giới hạn TikTok: không thêm ID
         $long = str_repeat('a', 3999);
-        $this->assertSame($long, $post->fill(['content' => $long, 'hashtags' => []])->tiktokContent());
+        $this->assertSame([], $post->fill(['content' => $long, 'hashtags' => []])->tiktokHashtags());
 
         Http::fake([self::API.'/video/list/*' => Http::response(self::ok(['videos' => [
-            self::video('1', $at, ['video_description' => "[{$post->id}] Caption sửa tay #khac"]),
-            self::video('2', $at, ['video_description' => "[{$other->id}] Bài của kênh khác"]),
+            self::video('1', $at, ['video_description' => "Caption sửa tay #khac #bm{$post->id}"]),
+            self::video('2', $at, ['video_description' => "Bài của kênh khác #BM{$other->id}"]),
+            self::video('3', $at, ['video_description' => "[{$old->id}] Bài đăng kiểu cũ"]),
+            self::video('4', $at, ['video_description' => "Không phải mã bài #BM{$post->id}x"]),
         ], 'has_more' => false])), self::API.'/user/info/*' => Http::response(self::user())]);
         $this->actingAs($owner)->postJson("/api/v1/creator/channels/{$channel->id}/tiktok/sync")->assertOk();
-        $this->assertSame([$post->id, null], TikTokVideo::query()->orderBy('video_id')->pluck('social_post_id')->all());
+        $this->assertSame([$post->id, null, $old->id, null], TikTokVideo::query()->orderBy('video_id')->pluck('social_post_id')->all());
     }
 
     public function test_videos_lists_latest_stats_and_totals(): void

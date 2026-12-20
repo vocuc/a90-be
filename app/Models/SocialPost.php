@@ -50,6 +50,12 @@ class SocialPost extends Model
 
     public const MAX_HASHTAGS = 10;
 
+    /** TikTok tự xoá hashtag thừa quá số này (tính cả mã bài). */
+    public const TIKTOK_MAX_HASHTAGS = 5;
+
+    /** Hashtag mã bài: "#BM" + id bài */
+    public const CODE_PREFIX = 'BM';
+
     public const DEFAULT_TITLE = 'Ảnh mới từ A51';
 
     /** Mã lỗi chung người dùng thấy khi có nền tảng đăng lỗi (last_error.code). */
@@ -155,16 +161,25 @@ class SocialPost extends Model
         return trim(trim((string) $content)."\n".$tags);
     }
 
-    /**
-     * Nội dung GỬI WORKER đăng TikTok: "[ID bài A51] nội dung" (người dùng chốt 2026-12-15) để khớp bài TikTok với bài A51 khi
-     * đọc số liệu. Nội dung lưu trong A51 giữ nguyên. Thêm ID mà vượt giới hạn TikTok thì gửi như cũ (bài đó không khớp được).
-     */
-    public function tiktokContent(): string
+    /** Hashtag mã bài A51, vd "BM12345" (không có "#"). */
+    public function codeHashtag(): string
     {
-        $content = trim((string) $this->content);
-        $tagged = trim("[{$this->id}] {$content}");
+        return self::CODE_PREFIX.$this->id;
+    }
 
-        return mb_strlen(self::description($tagged, $this->hashtags ?? [])) > SocialPlatform::Tiktok->descriptionMax() ? $content : $tagged;
+    /**
+     * Hashtag GỬI WORKER đăng TikTok: hashtag của bài + mã bài "#BM<id>" đứng cuối (người dùng chốt 2026-12-20, thay "[ID]" đầu
+     * nội dung) để khớp bài TikTok với bài A51 khi đọc số liệu. TikTok chỉ giữ 5 hashtag nên bài có nhiều hơn 4 thì cắt còn 4.
+     * Hashtag lưu trong A51 giữ nguyên. Thêm mã mà vượt giới hạn TikTok thì gửi như cũ (bài đó không khớp được).
+     *
+     * @return string[]
+     */
+    public function tiktokHashtags(): array
+    {
+        $hashtags = $this->hashtags ?? [];
+        $tagged = [...array_slice($hashtags, 0, self::TIKTOK_MAX_HASHTAGS - 1), $this->codeHashtag()];
+
+        return mb_strlen(self::description($this->content, $tagged)) > SocialPlatform::Tiktok->descriptionMax() ? $hashtags : $tagged;
     }
 
     public function platformStatus(SocialPlatform $platform): ?PlatformPublishStatus
