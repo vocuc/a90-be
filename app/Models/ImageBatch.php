@@ -29,8 +29,15 @@ class ImageBatch extends Model
     /**
      * Lô bài "Chọn giày theo Gu" (shoe_by_style, 2026-12-02): như OUTFIT_MODE_PRODUCT (mỗi ảnh 1 sản phẩm, outfit cùng nhóm
      * loại giày, Flow vẽ đúng giày) nhưng worker ưu tiên outfit ĐÚNG hashtag gu (outfit_tags) trước khi xét đúng loại giày.
+     * Từ 2026-12-21 bài mới dùng OUTFIT_MODE_STYLE_COVER; mode này giữ cho bài đã lên lịch trước đó.
      */
     public const OUTFIT_MODE_STYLE = 'style';
+
+    /**
+     * Lô bài "Chọn giày theo Gu" kiểu mới (2026-12-21): lô chỉ có 1 ảnh = bìa 4 cô, mỗi cô đi 1 đôi (ChatGPT vẽ theo ảnh
+     * giày thật, worker tự soi giày). outfit_spec giữ gu, bối cảnh, 4 đôi; 4 trang giày do content-worker dựng.
+     */
+    public const OUTFIT_MODE_STYLE_COVER = 'style_cover';
 
     /**
      * Lô bài "1 đôi – nhiều cách phối" (one_shoe_many_styles, 2026-12-11): MỌI ảnh outfit cùng 1 sản phẩm, ảnh k tìm outfit
@@ -40,7 +47,8 @@ class ImageBatch extends Model
     public const OUTFIT_MODE_ONE_SHOE = 'one_shoe';
 
     /** Các outfit_mode mỗi ảnh outfit gắn 1 sản phẩm (lô không có ảnh bìa, bìa do content-worker dựng). */
-    public const PRODUCT_MODES = [self::OUTFIT_MODE_PRODUCT, self::OUTFIT_MODE_STYLE, self::OUTFIT_MODE_ONE_SHOE];
+    public const PRODUCT_MODES = [self::OUTFIT_MODE_PRODUCT, self::OUTFIT_MODE_STYLE, self::OUTFIT_MODE_ONE_SHOE,
+        self::OUTFIT_MODE_STYLE_COVER];
 
     /** Lô kho (stock_state, a90-fe note/kho-nguyen-lieu.txt): đang vẽ / xong hết chưa dùng / đã gắn bài / có ảnh lỗi. */
     public const STOCK_WAITING = 'waiting';
@@ -63,7 +71,7 @@ class ImageBatch extends Model
 
     protected function casts(): array
     {
-        return ['hook_locked' => 'boolean', 'outfit_tags' => 'array', 'outfit_labels' => 'array', 'outfit_picks' => 'array', 'stock_used_at' => 'datetime', 'stock_by_worker' => 'boolean'];
+        return ['hook_locked' => 'boolean', 'outfit_tags' => 'array', 'outfit_labels' => 'array', 'outfit_picks' => 'array', 'outfit_spec' => 'array', 'stock_used_at' => 'datetime', 'stock_by_worker' => 'boolean'];
     }
 
     /** Lô có ảnh gắn sản phẩm $productId (sản phẩm chỉ lưu ở generations.product_id). */

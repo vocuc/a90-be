@@ -716,7 +716,7 @@ class ChannelPlanService
         // Bài viết mẫu lấy ảnh bằng LÔ PHỐI ĐỒ mới (vd lookbook): không chọn ảnh có sẵn, chỉ ghi số ảnh + sản phẩm
         if (($sample['image_source'] ?? PostSamples::SOURCE_LIBRARY) === PostSamples::SOURCE_OUTFIT_BATCH) {
             $outfit = $this->validateOutfit($channel, $sample, $raw, $format, $errors);
-            if (! empty($raw['outfit']['picks'])) {
+            if (! empty($raw['outfit']['picks']) && ($outfit['mode'] ?? null) !== ImageBatch::OUTFIT_MODE_STYLE_COVER) {
                 $outfit['picks'] = $this->validatePicks($raw['outfit']['picks'], max(0, $outfit['count'] - 1), $errors);
             }
             $cover = $this->validateCover($channel, $sampleKey, $raw, [], false, $errors);
@@ -1012,6 +1012,10 @@ class ChannelPlanService
         if ($format !== ContentPlanItem::FORMAT_PHOTO) {
             $errors[] = 'Bài lô phối đồ chỉ dùng cho slot ảnh.';
         }
+        // "Chọn giày theo Gu" kiểu mới (2026-12-21): lô chỉ vẽ 1 ảnh bìa, 4 đôi nằm trong outfit.shoes, kiểm tra riêng
+        if (($sample['outfit_mode'] ?? null) === ImageBatch::OUTFIT_MODE_STYLE_COVER) {
+            return $this->validateStyleCover($channel, $raw, $errors);
+        }
         $min = max($sample['slides']['min'], OutfitBatchService::MIN_IMAGES);
         $max = min($sample['slides']['max'], OutfitBatchService::MAX_IMAGES);
         $count = (int) ($raw['outfit']['count'] ?? 0);
@@ -1304,6 +1308,82 @@ class ChannelPlanService
         return $labels;
     }
 
+    /** Bài "Chọn giày theo Gu" kiểu mới: số đôi + độ dài chữ (tên màu, câu lý do in lên trang giày vừa 1 dòng). */
+    public const STYLE_COVER_SHOES = 4;
+
+    /** Hook bìa 4 cô: dài hơn thì quá 2 dòng, chữ đè lên mặt. */
+    public const STYLE_COVER_HOOK = 45;
+
+    public const STYLE_COVER_TEXTS = ['name' => 22, 'reason' => 50, 'look' => 300];
+
+    /**
+     * outfit = { gu, scene, shoes: 4 x { product_id, name, reason, look, ref? } } theo thứ tự trên bìa từ trái sang. count = 2
+     * (1 bìa trừ đi + 1 ảnh vẽ) để lô phối đồ tạo đúng 1 ảnh. ref = ảnh trang giày, không gửi thì lấy ngẫu nhiên trong ảnh
+     * mới của kênh; ảnh chốt ngay lúc này để dựng lại bài vẫn ra đúng ảnh đó.
+     */
+    private function validateStyleCover(Channel $channel, array $raw, array &$errors): array
+    {
+        $in = is_array($raw['outfit'] ?? null) ? $raw['outfit'] : [];
+        $clean = fn (mixed $v) => is_string($v) ? trim(preg_replace(['/[\x{1F000}-\x{1FFFF}\x{2600}-\x{27BF}\x{FE0F}\x{200D}]/u', '/\s+/u'], ['', ' '], $v)) : '';
+        if (! Worker::query()->assignedTo($channel->user_id, Worker::TYPE_OUTFIT)->exists()) {
+            $errors[] = 'Shop chưa được gắn worker phối đồ, không tạo được lô phối đồ.';
+        }
+        if (mb_strlen(str_replace('*', '', trim((string) ($raw['hook'] ?? '')))) > self::STYLE_COVER_HOOK) {
+            $errors[] = 'Hook bài này tối đa '.self::STYLE_COVER_HOOK.' ký tự (chữ bìa 2 dòng, không đè lên người).';
+        }
+        $outfit = ['count' => 2, 'mode' => ImageBatch::OUTFIT_MODE_STYLE_COVER, 'tags' => []];
+        foreach (['gu' => 200, 'scene' => 500] as $field => $max) {
+            $outfit[$field] = $clean($in[$field] ?? null);
+            if ($outfit[$field] === '' || mb_strlen($outfit[$field]) > $max) {
+                $errors[] = "outfit.{$field} bắt buộc, tối đa {$max} ký tự.";
+            }
+        }
+        $rows = array_values(array_filter(is_array($in['shoes'] ?? null) ? $in['shoes'] : [], 'is_array'));
+        $ids = array_map(fn ($s) => (int) ($s['product_id'] ?? 0), $rows);
+        if (count($rows) !== self::STYLE_COVER_SHOES) {
+            $errors[] = 'outfit.shoes cần ĐÚNG '.self::STYLE_COVER_SHOES.' đôi, đang có '.count($rows).'.';
+        }
+        if (count(array_unique($ids)) !== count($ids)) {
+            $errors[] = 'outfit.shoes không được trùng sản phẩm.';
+        }
+        $products = Product::query()->where('user_id', $channel->user_id)->active()->whereHas('images')->whereKey($ids)->get()->keyBy('id');
+        $library = app(\App\Services\ShopImageLibrary::class);
+        $names = [];
+        foreach ($rows as $k => $row) {
+            $n = $k + 1;
+            $shoe = ['product_id' => $ids[$k]];
+            foreach (self::STYLE_COVER_TEXTS as $field => $max) {
+                $shoe[$field] = $clean($row[$field] ?? null);
+                if ($shoe[$field] === '' || mb_strlen($shoe[$field]) > $max) {
+                    $errors[] = "outfit.shoes #{$n}: {$field} bắt buộc, tối đa {$max} ký tự (không emoji).";
+                }
+            }
+            $names[] = mb_strtolower($shoe['name']);
+            $product = $products->get($ids[$k]);
+            if (! $product) {
+                $errors[] = "outfit.shoes #{$n}: sản phẩm {$ids[$k]} không phải sản phẩm đang hoạt động (có ảnh) của shop.";
+            } elseif (! ProductTags::shoeMatch($product->tags['kieu'] ?? null)) {
+                $errors[] = "outfit.shoes #{$n}: sản phẩm {$ids[$k]} chưa có tag kieu (loại giày).";
+            } else {
+                $photos = $library->productImages($channel->user_id, $product->id, $channel->id);
+                $ref = $row['ref'] ?? null;
+                $shoe['output_id'] = is_string($ref) && preg_match('/^g(\d+)-o(\d+)$/', $ref, $m)
+                    ? (clone $photos)->whereKey((int) $m[2])->where('generation_id', (int) $m[1])->value('id')
+                    : $photos->orderByDesc('id')->limit(ContentJobService::COVER_HISTORY)->pluck('id')->shuffle()->first();
+                if (! $shoe['output_id']) {
+                    $errors[] = $ref ? "outfit.shoes #{$n}: ref không phải ảnh của sản phẩm {$ids[$k]} tạo cho kênh này."
+                        : "outfit.shoes #{$n}: sản phẩm {$ids[$k]} chưa có ảnh tạo của shop cho kênh này.";
+                }
+            }
+            $outfit['shoes'][] = $shoe;
+        }
+        if (count(array_unique($names)) !== count($names)) {
+            $errors[] = 'outfit.shoes: name (tên màu) của các đôi phải khác nhau để người xem chọn được.';
+        }
+
+        return [...$outfit, 'product_ids' => $ids, 'product_id' => $ids[0] ?? null];
+    }
+
     public const OUTFIT_TAGS_MAX = 5;
 
     /** Số bộ đồ mỗi ảnh trong outfit.picks: 1 bộ chính + tối đa 2 dự phòng. */
@@ -1492,7 +1572,9 @@ class ChannelPlanService
             ($outfit['mode'] ?? null) === ImageBatch::OUTFIT_MODE_ONE_SHOE && $productId
                 ? array_fill(0, (int) $outfit['count'] - 1, $productId) : ($outfit['product_ids'] ?? null),
             $channel->id,
-            isset($outfit['picks']) ? array_map(fn ($p) => array_column($p, 'id'), $outfit['picks']) : null);
+            isset($outfit['picks']) ? array_map(fn ($p) => array_column($p, 'id'), $outfit['picks']) : null,
+            ($outfit['mode'] ?? null) === ImageBatch::OUTFIT_MODE_STYLE_COVER
+                ? ['gu' => $outfit['gu'], 'scene' => $outfit['scene'], 'shoes' => $outfit['shoes']] : null);
 
         return $batches[0] ?? throw new BusinessException('OUTFIT_NO_PRODUCT', 'Không tạo được lô phối đồ.', 422);
     }

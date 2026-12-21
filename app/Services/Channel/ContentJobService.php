@@ -13,6 +13,7 @@ use App\Models\Worker;
 use App\Services\MediaStorage;
 use App\Support\PostSamples;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -129,10 +130,12 @@ class ContentJobService
         $sample = PostSamples::get((string) $post->sample_key);
         // Bài "Outfit - theo sản phẩm" (2026-11-24): mỗi slide = ảnh outfit (2/3 trái) + 3 ảnh lịch sử tạo ảnh mới nhất của
         // sản phẩm (cột phải) + mã "MS<số thứ tự>" (bỏ id outfit 2026-12-05)
-        $batch = $post->imageBatch()->first(['id', 'outfit_mode', 'outfit_labels']);
+        $batch = $post->imageBatch()->first();
+        // "Chọn giày theo Gu" kiểu mới (2026-12-21): images = 1 ảnh bìa 4 cô, shoe_pages = 4 trang giày worker dựng thêm SAU bìa
+        $shoePages = $this->shoePages($post, $batch);
         // "1 đôi – nhiều cách phối" (2026-12-11): cùng 1 sản phẩm, không cột ảnh sản phẩm / mã; mỗi ảnh 1 nhãn (label)
         $oneShoe = $batch?->outfit_mode === \App\Models\ImageBatch::OUTFIT_MODE_ONE_SHOE;
-        $byProduct = ! $oneShoe && \App\Models\ImageBatch::isProductMode($batch?->outfit_mode);
+        $byProduct = ! $oneShoe && ! $shoePages && \App\Models\ImageBatch::isProductMode($batch?->outfit_mode);
         $labels = $oneShoe ? array_values($batch->outfit_labels ?? []) : [];
         $library = app(\App\Services\ShopImageLibrary::class);
 
@@ -145,7 +148,9 @@ class ContentJobService
             'cover_collage' => empty($post->cover) && (bool) ($sample['cover_collage'] ?? false),
             // true (bài "Chọn giày theo Gu", 2026-12-02): worker thêm 1 SLIDE SẢN PHẨM ngay trước mỗi ảnh ->
             // gửi lại (bìa) + 2 x số ảnh: [bìa, sản phẩm 1, outfit 1, sản phẩm 2, outfit 2...]
-            'product_slides' => (bool) ($sample['product_slides'] ?? false),
+            'product_slides' => self::pairsSlides($batch),
+            // Có shoe_pages: worker gửi lại [bìa in hook từ images[0], trang giày 1..n], không thêm bìa nào khác
+            ...($shoePages ? ['shoe_pages' => array_map(fn ($p) => Arr::except($p, 'generation_id'), $shoePages)] : []),
             'hook' => $post->hook,
             // Bìa lô "Outfit - theo sản phẩm" (2026-11-24): { background: 1 ảnh lịch sử tạo ảnh của sản phẩm (ngẫu nhiên trong
             // ảnh mới nhất) | null = dùng ảnh outfit đầu } -> in hook phía trên kiểu bìa tạp chí
@@ -179,6 +184,35 @@ class ContentJobService
                 ];
             })->all(),
         ];
+    }
+
+    /**
+     * Lô bài "Chọn giày theo Gu" KIỂU CŨ (mode style, bài lên lịch trước 2026-12-21): worker thêm slide sản phẩm trước mỗi
+     * ảnh. Xét theo LÔ, không theo bài viết mẫu, để bài cũ dựng / dựng lại vẫn đúng kiểu cũ.
+     */
+    private static function pairsSlides(?\App\Models\ImageBatch $batch): bool
+    {
+        return $batch?->outfit_mode === \App\Models\ImageBatch::OUTFIT_MODE_STYLE;
+    }
+
+    /**
+     * 4 trang giày của lô OUTFIT_MODE_STYLE_COVER: [{ number, product_id, name, reason, image: link, generation_id }]; lô khác -> [].
+     * Ảnh đã chốt lúc lập kế hoạch mà nay bị tắt / xoá -> ảnh mới nhất của sản phẩm cho kênh; hết ảnh thì báo lỗi dựng.
+     */
+    private function shoePages(SocialPost $post, ?\App\Models\ImageBatch $batch): array
+    {
+        if ($batch?->outfit_mode !== \App\Models\ImageBatch::OUTFIT_MODE_STYLE_COVER) {
+            return [];
+        }
+        $library = app(\App\Services\ShopImageLibrary::class);
+
+        return array_map(function (array $shoe, int $k) use ($post, $library) {
+            $photos = $library->productImages($post->user_id, (int) $shoe['product_id'], $post->channel_id);
+            $photo = (clone $photos)->whereKey((int) ($shoe['output_id'] ?? 0))->first() ?? $photos->orderByDesc('id')->first();
+
+            return ['number' => $k + 1, 'product_id' => (int) $shoe['product_id'], 'name' => $shoe['name'], 'reason' => $shoe['reason'],
+                'image' => $photo ? $this->media->url($photo->image_path) : null, 'generation_id' => $photo?->generation_id];
+        }, array_values($batch->outfit_spec['shoes'] ?? []), array_keys(array_values($batch->outfit_spec['shoes'] ?? [])));
     }
 
     /**
@@ -272,15 +306,16 @@ class ContentJobService
         $job = $this->assigned($worker, $jobId);
         $post = $job->post()->firstOrFail();
         $images = $post->images()->orderBy('position')->get();
-        $sample = PostSamples::get((string) $post->sample_key);
-        $cover = self::addsCover($post);
-        $pairs = (bool) ($sample['product_slides'] ?? false);
-        $need = $images->count() * ($pairs ? 2 : 1) + ($cover ? 1 : 0);
+        $batch = $post->imageBatch()->first();
+        $pages = $this->shoePages($post, $batch);
+        $cover = ! $pages && self::addsCover($post); // có trang giày: ảnh của lô chính là bìa
+        $pairs = self::pairsSlides($batch);
+        $need = $images->count() * ($pairs ? 2 : 1) + ($cover ? 1 : 0) + count($pages);
         ksort($files);
         $files = array_values($files);
         if (count($files) !== $need) {
             throw new BusinessException('CONTENT_FILES_COUNT', "Cần đúng {$need} ảnh theo thứ tự slide".($cover ? ' (bìa ghép ở đầu)' : '')
-                .($pairs ? ' (slide sản phẩm trước mỗi ảnh)' : '').', nhận '.count($files).'.', 422);
+                .($pairs ? ' (slide sản phẩm trước mỗi ảnh)' : '').($pages ? ' (bìa rồi tới các trang giày)' : '').', nhận '.count($files).'.', 422);
         }
         $sizes = array_map(fn (UploadedFile $f) => @getimagesize($f->getRealPath()) ?: [0, 0], $files);
         foreach ($sizes as $i => $size) {
@@ -292,11 +327,12 @@ class ContentJobService
         // Lưu file trước (ngoài transaction), sau đó mới đổi trạng thái
         $paths = array_map(fn (UploadedFile $f) => $this->media->storeUpload($f, "content/{$post->id}"), $files);
 
-        DB::transaction(function () use ($worker, $jobId, $paths, $cover, $pairs, $images, $post) {
+        DB::transaction(function () use ($worker, $jobId, $paths, $cover, $pairs, $pages, $images, $post) {
             $job = $this->assigned($worker, $jobId, lock: true);
             // Slide worker thêm (bìa ghép, slide sản phẩm): ảnh upload, đánh dấu added_by_worker để làm lại thì bỏ
-            $added = fn (string $path, int $position) => $post->images()->create(['image_path' => $path, 'position' => $position,
-                'added_by_worker' => true, 'overlay_path' => $path, 'overlay_status' => 'done']);
+            // generation_id (trang giày): để đếm sản phẩm này đã dùng trong bài (ProductTagService::usage)
+            $added = fn (string $path, int $position, ?int $generationId = null) => $post->images()->create(['image_path' => $path,
+                'position' => $position, 'generation_id' => $generationId, 'added_by_worker' => true, 'overlay_path' => $path, 'overlay_status' => 'done']);
             $position = 1;
             if ($cover) {
                 $added(array_shift($paths), $position++);
@@ -307,6 +343,9 @@ class ContentJobService
                 }
                 SocialPostImage::query()->whereKey($image->id)->update(['overlay_path' => array_shift($paths), 'overlay_status' => 'done',
                     'position' => $position++]);
+            }
+            foreach ($pages as $page) {
+                $added(array_shift($paths), $position++, $page['generation_id']);
             }
             $job->update(['status' => ContentJob::COMPLETED, 'finished_at' => now(), 'error_code' => null, 'error_message' => null]);
 
