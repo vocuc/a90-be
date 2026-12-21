@@ -115,6 +115,7 @@ class ShippingOrderController extends Controller
             'to_ward_code' => ['sometimes', 'nullable', 'string', 'max:20'],
             'item_name' => ['sometimes', 'required', 'string', 'max:500'],
             'cod_amount' => ['sometimes', 'required', 'integer', 'min:0', 'max:'.ShippingOrder::MAX_COD],
+            'insurance_value' => ['sometimes', 'nullable', 'integer', 'min:0', 'max:'.ShippingOrder::MAX_INSURANCE],
             'weight' => ['sometimes', 'required', 'integer', 'min:1', 'max:'.ShippingOrder::MAX_WEIGHT],
             'required_note' => ['sometimes', 'required', Rule::in(ShippingOrder::REQUIRED_NOTES)],
             'payment_type_id' => ['sometimes', 'nullable', Rule::in(ShippingOrder::PAYMENT_TYPES)],
@@ -124,6 +125,7 @@ class ShippingOrderController extends Controller
             'to_phone.regex' => 'Số điện thoại không hợp lệ (10-11 số, bắt đầu bằng 0).',
             'item_name.required' => 'Vui lòng nhập tên sản phẩm.',
             'cod_amount.max' => 'Tiền thu hộ tối đa 50.000.000đ.',
+            'insurance_value.max' => 'Giá trị hàng hoá tối đa 5.000.000đ.',
             'weight.max' => 'Khối lượng phải dưới 20kg.',
         ]);
     }

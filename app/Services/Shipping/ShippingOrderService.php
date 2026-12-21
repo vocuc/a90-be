@@ -184,6 +184,8 @@ class ShippingOrderService
 
         $order->update([
             'status' => ShippingOrderStatus::Submitted,
+            // Chốt số đã khai với GHN, từ đây không đổi theo tiền thu hộ nữa
+            'insurance_value' => $order->insuranceValue(),
             'ghn_order_code' => $result['order_code'],
             'ghn_status' => ShippingOrder::GHN_READY_TO_PICK,
             'shipping_fee' => $result['total_fee'],
@@ -730,6 +732,7 @@ class ShippingOrderService
             'to_ward_code' => $new ? null : $order->to_ward_code,
             'cod_amount' => $order->cod_amount,
             'cod_failed_amount' => $order->codFailedAmount(),
+            'insurance_value' => $order->insuranceValue(),
             'weight' => $order->weight,
             'service_type_id' => 2,
             'content' => $order->item_name,

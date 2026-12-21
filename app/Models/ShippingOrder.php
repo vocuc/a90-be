@@ -31,6 +31,9 @@ class ShippingOrder extends Model
     /** Giới hạn COD của GHN (VND). */
     public const MAX_COD = 50_000_000;
 
+    /** Giá trị hàng hoá khai với GHN tối đa (VND). */
+    public const MAX_INSURANCE = 5_000_000;
+
     public const MAX_IMAGES = 10;
 
     public const REQUIRED_NOTES = ['CHOXEMHANGKHONGTHU', 'CHOTHUHANG', 'KHONGCHOXEMHANG'];
@@ -139,6 +142,17 @@ class ShippingOrder extends Model
     public function codFailedAmount(): int
     {
         return (int) $this->payment_type_id === self::BUYER_PAYS ? self::COD_FAILED_AMOUNT : 0;
+    }
+
+    /**
+     * Giá trị hàng hoá khai với GHN (insurance_value). Chưa sửa thì theo tiền thu hộ, tối đa MAX_INSURANCE;
+     * đơn đã gửi mà không có số là đơn cũ chưa khai (GHN tính 0).
+     */
+    public function insuranceValue(): int
+    {
+        $default = $this->status === ShippingOrderStatus::Submitted ? 0 : min((int) $this->cod_amount, self::MAX_INSURANCE);
+
+        return (int) ($this->insurance_value ?? $default);
     }
 
     /** Lọc theo 1 nhóm của groups(). */

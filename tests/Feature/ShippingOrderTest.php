@@ -801,6 +801,46 @@ class ShippingOrderTest extends TestCase
         }
     }
 
+    public function test_insurance_value_follows_cod_until_edited(): void
+    {
+        $this->aiResult = $this->aiOrder();
+        $user = $this->connectedCreator();
+        $sent = function (array $changes) use ($user): int {
+            $id = $this->parse($user)->json('data.id');
+            $url = "/api/v1/creator/shipping-orders/{$id}";
+            $this->getJson($url)->assertJsonPath('data.insurance_value', null);
+            $this->putJson($url, $changes)->assertOk();
+            $value = $this->postJson("{$url}/submit", ['payment_type_id' => 1])->assertOk()->json('data.insurance_value');
+            $this->assertSame($value, collect($this->ghnBodies('shipping-order/create'))->last()['insurance_value']);
+
+            return $value;
+        };
+
+        $this->assertSame(400000, $sent(['cod_amount' => 400000]));
+        $this->assertSame(5000000, $sent(['cod_amount' => 6000000]));
+        $this->assertSame(700000, $sent(['cod_amount' => 0, 'insurance_value' => 700000]));
+        $this->assertSame(0, $sent(['insurance_value' => 0]));
+
+        $id = $this->parse($user)->json('data.id');
+        $this->putJson("/api/v1/creator/shipping-orders/{$id}", ['insurance_value' => 5000001])
+            ->assertStatus(422)->assertJsonValidationErrors('insurance_value');
+    }
+
+    public function test_edit_insurance_value_of_submitted_order(): void
+    {
+        $user = $this->connectedCreator();
+        $order = $this->waitingOrder($user);
+        $url = "/api/v1/creator/shipping-orders/{$order->id}";
+
+        // Đơn gửi trước khi có trường này: chưa khai, đổi tiền thu hộ không tự khai thêm
+        $this->actingAs($user)->getJson($url)->assertJsonPath('data.insurance_value', 0);
+        $this->putJson("{$url}/ghn", ['cod_amount' => 400000])->assertOk()->assertJsonPath('data.insurance_value', 0);
+        $this->assertSame([], $this->ghnBodies('shipping-order/update'));
+
+        $this->putJson("{$url}/ghn", ['insurance_value' => 500000])->assertOk()->assertJsonPath('data.insurance_value', 500000);
+        $this->assertSame([['order_code' => 'WAIT', 'insurance_value' => 500000]], $this->ghnBodies('shipping-order/update'));
+    }
+
     public function test_edit_submitted_order_sends_only_changes_to_ghn(): void
     {
         $user = $this->connectedCreator();

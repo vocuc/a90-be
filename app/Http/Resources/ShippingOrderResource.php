@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources;
 
+use App\Enums\ShippingOrderStatus;
 use App\Models\ShippingOrder;
 use App\Models\ShippingOrderImage;
 use App\Services\MediaStorage;
@@ -36,6 +37,8 @@ class ShippingOrderResource extends JsonResource
             'raw_address' => $this->raw_address,
             'item_name' => $this->item_name,
             'cod_amount' => $this->cod_amount,
+            // null = đơn nháp đang lấy theo tiền thu hộ
+            'insurance_value' => $this->status === ShippingOrderStatus::Submitted ? $this->insuranceValue() : $this->insurance_value,
             'weight' => $this->weight,
             'required_note' => $this->required_note,
             'payment_type_id' => $this->payment_type_id,
