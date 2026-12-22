@@ -61,14 +61,14 @@ class AutoBatchService
      * @param  int[]|null  $productIds
      * @return array{batches: ImageBatch[], stopped: ?string}
      */
-    public function create(User $user, int $count, bool $insertLogo, string $idempotencyKey, ?int $seed = null, ?int $workerId = null, ?array $productIds = null, ?int $channelId = null): array
+    public function create(User $user, int $count, bool $insertLogo, string $idempotencyKey, ?int $seed = null, ?int $workerId = null, ?array $productIds = null, ?int $channelId = null, bool $includeInactive = false): array
     {
         // Hai request cùng lúc của một người dùng (vd. gửi lại cùng idempotency key) không tạo trùng lô
         $lock = Cache::lock("auto-batch:{$user->id}", 120);
         $lock->block(30);
 
         try {
-            $plans = $this->planner($user, $productIds, $channelId)->plan($count, $seed ?? crc32($idempotencyKey) % self::MAX_SEED);
+            $plans = $this->planner($user, $productIds, $channelId, $includeInactive)->plan($count, $seed ?? crc32($idempotencyKey) % self::MAX_SEED);
             $created = [];
             $stopped = null;
 
@@ -131,12 +131,13 @@ class AutoBatchService
     }
 
     /** @param  int[]|null  $productIds */
-    private function planner(User $user, ?array $productIds = null, ?int $channelId = null): AutoBatchPlanner
+    private function planner(User $user, ?array $productIds = null, ?int $channelId = null, bool $includeInactive = false): AutoBatchPlanner
     {
         $products = Product::query()
             ->accessibleBy($user)
-            // Sản phẩm đang tắt bị bỏ qua, kể cả khi người dùng chọn thủ công
-            ->active()
+            // Sản phẩm đang tắt bị bỏ qua, kể cả khi người dùng chọn thủ công; trừ bài kỳ kế hoạch ($includeInactive,
+            // sản phẩm đã chọn từ lúc lập kỳ vẫn làm tiếp dù sau đó bị dừng, người dùng chốt 2026-12-22)
+            ->when(! $includeInactive, fn ($q) => $q->active())
             ->when($productIds !== null, fn ($q) => $q->whereKey($productIds))
             ->with('images')
             ->orderBy('id')

@@ -1551,7 +1551,8 @@ class ChannelPlanService
     private function createProductBatch(Channel $channel, array $spec, string $key): ImageBatch
     {
         $user = $channel->user()->firstOrFail();
-        $result = $this->autoBatches->create($user, 1, (bool) $user->logoPath(), $key, null, null, [(int) $spec['product_id']], $channel->id);
+        $result = $this->autoBatches->create($user, 1, (bool) $user->logoPath(), $key, null, null, [(int) $spec['product_id']], $channel->id,
+            includeInactive: true);
 
         return $result['batches'][0] ?? throw new BusinessException('AUTO_NOTHING_TO_CREATE', 'Không tạo được lô ảnh cho sản phẩm.', 422);
     }
@@ -1574,7 +1575,9 @@ class ChannelPlanService
             $channel->id,
             isset($outfit['picks']) ? array_map(fn ($p) => array_column($p, 'id'), $outfit['picks']) : null,
             ($outfit['mode'] ?? null) === ImageBatch::OUTFIT_MODE_STYLE_COVER
-                ? ['gu' => $outfit['gu'], 'scene' => $outfit['scene'], 'shoes' => $outfit['shoes']] : null);
+                ? ['gu' => $outfit['gu'], 'scene' => $outfit['scene'], 'shoes' => $outfit['shoes']] : null,
+            // Sản phẩm đã vào kỳ thì vẫn làm tiếp kể cả bị dừng hoạt động sau đó (người dùng chốt 2026-12-22)
+            includeInactive: true);
 
         return $batches[0] ?? throw new BusinessException('OUTFIT_NO_PRODUCT', 'Không tạo được lô phối đồ.', 422);
     }

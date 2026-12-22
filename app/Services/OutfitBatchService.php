@@ -44,13 +44,14 @@ class OutfitBatchService
 
     /**
      * Sản phẩm sẽ dùng: đang hoạt động, người dùng truy cập được, ít lô phối đồ nhất trước, bằng nhau thì tạo trước.
+     * $includeInactive: lấy cả sản phẩm đã dừng (bài kỳ kế hoạch đã chọn sản phẩm từ trước, người dùng chốt 2026-12-22).
      *
      * @param  int[]|null  $productIds
      * @return Collection<int, Product>
      */
-    public function plan(User $user, int $count, ?array $productIds = null): Collection
+    public function plan(User $user, int $count, ?array $productIds = null, bool $includeInactive = false): Collection
     {
-        $products = Product::query()->accessibleBy($user)->active()
+        $products = Product::query()->accessibleBy($user)->when(! $includeInactive, fn ($q) => $q->active())
             ->when($productIds !== null, fn ($q) => $q->whereKey($productIds))
             ->with(['images', 'coverImage'])->orderBy('id')->get();
         $counts = DB::table('generations')
@@ -85,7 +86,7 @@ class OutfitBatchService
     public function create(User $user, int $count, int $images, bool $insertLogo, string $idempotencyKey, int $workerId,
         ?array $productIds = null, bool $useProduct = true, ?string $lockedHook = null, array $outfitTags = [],
         ?int $textTemplateId = null, ?array $outfitLabels = null, ?string $outfitMode = null, ?array $imageProductIds = null,
-        ?int $channelId = null, ?array $outfitPicks = null, ?array $outfitSpec = null): array
+        ?int $channelId = null, ?array $outfitPicks = null, ?array $outfitSpec = null, bool $includeInactive = false): array
     {
         $lock = Cache::lock("outfit-batch:{$user->id}", 120);
         $lock->block(30);
@@ -96,7 +97,7 @@ class OutfitBatchService
                 return $existing->all();
             }
             if ($useProduct) {
-                $products = $this->plan($user, $count, $productIds);
+                $products = $this->plan($user, $count, $productIds, $includeInactive);
                 if ($products->isEmpty()) {
                     throw new BusinessException('OUTFIT_NO_PRODUCT', 'Chưa có sản phẩm đang hoạt động (có ảnh) để tạo lô phối đồ.', 422);
                 }

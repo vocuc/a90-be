@@ -1142,6 +1142,8 @@ class ChannelPlanTest extends TestCase
 
         $res = $this->api('POST', "channels/{$this->channel->id}/plans/{$planId}/items", ['items' => [$item]])->assertOk();
         $this->assertSame([0], $res->json('data.accepted'), json_encode($res->json('data.rejected'), JSON_UNESCAPED_UNICODE));
+        // Sản phẩm bị dừng sau khi đã vào kỳ: vẫn duyệt được, vẫn làm tiếp (người dùng chốt 2026-12-22)
+        $p->update(['is_active' => false]);
         $this->actingAs($this->shop)->postJson("/api/v1/creator/channels/{$this->channel->id}/plans/{$planId}/approve")->assertOk();
 
         $post = SocialPost::query()->where('channel_id', $this->channel->id)->firstOrFail();
@@ -1265,6 +1267,8 @@ class ChannelPlanTest extends TestCase
             'sample_key' => 'unboxing', 'hook' => $item['hook'], 'title' => 'Tiêu đề mới', 'hashtags' => ['tet2027'],
         ])->assertOk()->assertJsonPath('data.product_batch.product_id', $productId);
 
+        // Sản phẩm bị dừng sau khi đã vào kỳ: vẫn duyệt được, vẫn tạo lô (người dùng chốt 2026-12-22)
+        Product::query()->whereKey($productId)->update(['is_active' => false]);
         $this->actingAs($this->shop)->postJson("/api/v1/creator/channels/{$this->channel->id}/plans/{$planId}/approve")->assertOk();
         $post = SocialPost::query()->where('plan_item_id', $item['id'])->firstOrFail();
         $this->assertSame(SocialPostStatus::Generating, $post->status);
