@@ -5,6 +5,7 @@ namespace App\Services\Channel;
 use App\Models\Channel;
 use App\Models\ChannelTopic;
 use App\Models\ContentPlanItem;
+use App\Models\Hashtag;
 use App\Models\User;
 use App\Support\ProductTags;
 use Carbon\CarbonImmutable;
@@ -181,6 +182,62 @@ class ChannelTopicService
         }
 
         return ['created' => $created, 'skipped' => $skipped];
+    }
+
+    /**
+     * Máy nghiên cứu nội dung cập nhật chủ đề + kho hashtag của kênh (2026-12-23). Chủ đề tìm theo tên: chưa có thì tạo (nguồn
+     * ai); đã có và nguồn ai thì sửa ghi chú, đổi trạng thái khi có gửi status; nguồn owner (chủ shop tạo hoặc đã sửa) thì bỏ qua. Hashtag chỉ
+     * thêm / bỏ đúng cái được gửi, giữ thứ tự kho cũ, tối đa Channel::MAX_HASHTAGS.
+     *
+     * @return array{created: string[], updated: string[], skipped: array<int, array{name: string, reason: string}>, hashtags_added: string[], hashtags_removed: string[]}
+     */
+    public function applyResearch(Channel $channel, array $topics, array $add, array $remove): array
+    {
+        return DB::transaction(function () use ($channel, $topics, $add, $remove) {
+            Channel::query()->whereKey($channel->id)->lockForUpdate()->first();
+            $out = ['created' => [], 'updated' => [], 'skipped' => [], 'hashtags_added' => [], 'hashtags_removed' => []];
+            foreach ($topics as $row) {
+                $name = ChannelTopic::cleanName($row['name']);
+                $status = $row['status'] ?? ChannelTopic::ACTIVE;
+                $topic = $name === '' ? null : $channel->topics()->where('name', $name)->first();
+                if ($name === '' || (! $topic && $status === ChannelTopic::PAUSED)) {
+                    $out['skipped'][] = ['name' => (string) $row['name'], 'reason' => $name === '' ? 'Tên chủ đề trống.' : 'Không có chủ đề này để tạm tắt.'];
+                } elseif (! $topic) {
+                    $channel->topics()->create(['name' => $name, 'note' => ChannelTopic::cleanNote($row['note'] ?? null),
+                        'source' => ProductTags::SOURCE_AI, 'status' => $status]);
+                    $out['created'][] = $name;
+                } elseif ($topic->source !== ProductTags::SOURCE_AI) {
+                    $out['skipped'][] = ['name' => $name, 'reason' => 'Chủ shop tạo hoặc đã sửa chủ đề này.'];
+                } else {
+                    // Không gửi status thì giữ nguyên: máy không tự bật lại chủ đề chủ shop đã tạm tắt
+                    $topic->fill((isset($row['status']) ? ['status' => $status] : [])
+                        + (array_key_exists('note', $row) ? ['note' => ChannelTopic::cleanNote($row['note'])] : []));
+                    if ($topic->isDirty()) {
+                        $topic->save();
+                        $out['updated'][] = $name;
+                    }
+                }
+            }
+
+            $pool = $channel->hashtags()->pluck('name')->keyBy(fn ($n) => Hashtag::slugFor($n));
+            foreach ($remove as $name) {
+                if ($old = $pool->pull(Hashtag::slugFor($name))) {
+                    $out['hashtags_removed'][] = $old;
+                }
+            }
+            foreach ($add as $name) {
+                $slug = Hashtag::slugFor($name);
+                if ($slug !== '' && ! $pool->has($slug) && $pool->count() < Channel::MAX_HASHTAGS) {
+                    $pool->put($slug, Hashtag::cleanName($name));
+                    $out['hashtags_added'][] = Hashtag::cleanName($name);
+                }
+            }
+            if ($out['hashtags_added'] || $out['hashtags_removed']) {
+                $channel->hashtags()->sync(Hashtag::syncPivot($pool->values()->all()));
+            }
+
+            return $out;
+        });
     }
 
     /** Số hook gần nhất mỗi chủ đề trả cho trang Chủ đề. */

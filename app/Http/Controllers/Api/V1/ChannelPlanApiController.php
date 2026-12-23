@@ -8,6 +8,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Channel;
 use App\Models\ChannelTopic;
 use App\Models\ContentPlanItem;
+use App\Models\Hashtag;
 use App\Models\SocialPost;
 use App\Models\User;
 use App\Services\Channel\ChannelPlanService;
@@ -72,6 +73,28 @@ class ChannelPlanApiController extends Controller
         ]);
 
         return response()->json(['data' => $this->topics->addTopics($this->channel($request, $channel), $data['topics'])], 201);
+    }
+
+    /**
+     * Kết quả nghiên cứu nội dung (2026-12-23): { topics?: [{name, note?, status?}], hashtags_add?: [], hashtags_remove?: [] }
+     * -> { data: { created, updated, skipped, hashtags_added, hashtags_removed } }. Chủ đề chủ shop tạo / đã sửa thì không đụng.
+     */
+    public function research(Request $request, int $channel): JsonResponse
+    {
+        $hashtag = ['required', 'string', 'max:50', 'regex:'.Hashtag::PATTERN];
+        $data = $request->validate([
+            'topics' => ['sometimes', 'array', 'max:10'],
+            'topics.*.name' => ['required', 'string', 'max:'.ChannelTopic::NAME_MAX],
+            'topics.*.note' => ['nullable', 'string', 'max:'.ChannelTopic::NOTE_MAX],
+            'topics.*.status' => ['sometimes', 'required', 'in:'.ChannelTopic::ACTIVE.','.ChannelTopic::PAUSED],
+            'hashtags_add' => ['sometimes', 'array', 'max:20'],
+            'hashtags_add.*' => $hashtag,
+            'hashtags_remove' => ['sometimes', 'array', 'max:20'],
+            'hashtags_remove.*' => $hashtag,
+        ]);
+
+        return response()->json(['data' => $this->topics->applyResearch(
+            $this->channel($request, $channel), $data['topics'] ?? [], $data['hashtags_add'] ?? [], $data['hashtags_remove'] ?? [])]);
     }
 
     /** Gửi bài cho kỳ đang giữ slot (plan.id trong context). Gửi bổ sung slot trống: gọi lại cùng API. */

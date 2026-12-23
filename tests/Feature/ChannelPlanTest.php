@@ -92,6 +92,41 @@ class ChannelPlanTest extends TestCase
         $this->api('POST', "channels/{$this->channel->id}/topics", ['topics' => []])->assertUnprocessable();
     }
 
+    public function test_research_updates_topics_and_hashtags(): void
+    {
+        $this->channel->topics()->create(['name' => 'Giày Tết', 'note' => 'cũ', 'status' => 'active', 'source' => 'owner']);
+        $url = "channels/{$this->channel->id}/research";
+        $data = $this->api('PUT', $url, [
+            'topics' => [
+                ['name' => 'Dép quai ngang', 'note' => 'Đi chơi'],
+                ['name' => 'Giày Tết', 'note' => 'máy ghi đè'],
+                ['name' => 'Đi chơi Tết', 'status' => 'paused'],
+                ['name' => 'Không có', 'status' => 'paused'],
+            ],
+            'hashtags_add' => ['depquaingang', '#Tet2027'],
+            'hashtags_remove' => ['giaytet2027', 'khongco'],
+        ])->assertOk()->json('data');
+
+        $this->assertSame(['Dép quai ngang'], $data['created']);
+        $this->assertSame(['Đi chơi Tết'], $data['updated']);
+        $this->assertSame(['Giày Tết', 'Không có'], array_column($data['skipped'], 'name'));
+        $this->assertSame([['depquaingang'], ['giaytet2027']], [$data['hashtags_added'], $data['hashtags_removed']]);
+        $this->assertSame(['tet2027', 'depquaingang'], $this->channel->hashtags()->pluck('name')->all());
+        $this->assertSame(['cũ', 'active'], array_values($this->channel->topics()->where('name', 'Giày Tết')->first()->only(['note', 'status'])));
+        $this->assertSame('paused', $this->channel->topics()->where('name', 'Đi chơi Tết')->value('status'));
+
+        // Không gửi note thì giữ ghi chú cũ; không gửi status thì không bật lại chủ đề đã tắt
+        $this->api('PUT', $url, ['topics' => [['name' => 'Dép quai ngang', 'status' => 'paused']]])->assertOk();
+        $this->assertSame(['Đi chơi', 'paused'], array_values($this->channel->topics()->where('name', 'Dép quai ngang')->first()->only(['note', 'status'])));
+
+        $this->api('PUT', $url, ['topics' => [['name' => 'Dép quai ngang', 'note' => 'Đi biển']]])->assertOk();
+        $this->assertSame(['Đi biển', 'paused'], array_values($this->channel->topics()->where('name', 'Dép quai ngang')->first()->only(['note', 'status'])));
+
+        // Worker không được gắn shop này
+        $this->planWorker->users()->detach();
+        $this->api('PUT', $url, ['hashtags_add' => ['abc']])->assertNotFound();
+    }
+
     /** $count ảnh sản phẩm xong của shop: refs. */
     private function images(int $count, string $kind = Generation::KIND_CREATIVE): array
     {

@@ -308,6 +308,8 @@ Route::prefix('v1/channel-plan')->middleware(['throttle:api', 'channel-plan'])->
     Route::put('channels/{channel}/persona', [ChannelPlanApiController::class, 'persona'])->whereNumber('channel');
     Route::post('channels/{channel}/lineups', [ChannelPlanApiController::class, 'lineup'])->whereNumber('channel');
     Route::post('channels/{channel}/topics', [ChannelPlanApiController::class, 'topics'])->whereNumber('channel');
+    // Nghiên cứu nội dung xong thì máy tự cập nhật chủ đề + kho hashtag (2026-12-23; FlowKit xay-kenh/scripts/cap_nhat_a51.py)
+    Route::put('channels/{channel}/research', [ChannelPlanApiController::class, 'research'])->whereNumber('channel');
     Route::post('channels/{channel}/plans/{plan}/items', [ChannelPlanApiController::class, 'submitPlan'])->whereNumber(['channel', 'plan']);
     Route::post('posts/{post}/redo', [ChannelPlanApiController::class, 'redo'])->whereNumber('post');
     Route::post('plan-items/{item}/redo', [ChannelPlanApiController::class, 'redoItem'])->whereNumber('item');
