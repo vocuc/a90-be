@@ -117,7 +117,10 @@ class ChannelPlanService
                     'templates' => $channel->auto_approve_templates,
                     'plan' => $channel->auto_approve_plan,
                 ],
-                'ai' => [...$channel->aiSettings(), 'hashtags_max' => (int) config('ai90.social.ai_max_hashtags')],
+                'ai' => [...$channel->aiSettings(), 'hashtags_max' => (int) config('ai90.social.ai_max_hashtags'),
+                    // Lệnh tự viết hashtag theo bài, không cần có trong kho (2026-12-24); cờ báo A51 đã bỏ lọc theo kho
+                    'hashtags_free' => true,
+                    'hashtags_blocked' => config('ai90.social.plan_blocked_hashtags')],
                 // Bài viết mẫu lấy ảnh bằng lô phối đồ (vd lookbook) cần worker phối đồ được gắn cho shop
                 'outfit_worker' => Worker::query()->assignedTo($channel->user_id, Worker::TYPE_OUTFIT)->exists(),
                 // Bài ảnh có chữ / bìa ghép cần content-worker của shop dựng (a90-fe note/xay-kenh-tiktok/worker-content.txt)
@@ -982,13 +985,14 @@ class ChannelPlanService
             .'). Mỗi sản phẩm chỉ 1 bài / kỳ, chọn sản phẩm khác.';
     }
 
-    /** Caption theo cài đặt AI của kênh: tiêu đề / nội dung cắt theo giới hạn, hashtag chỉ giữ cái trong kho (tối đa N). */
+    /** Caption theo cài đặt AI của kênh: tiêu đề / nội dung cắt theo giới hạn, hashtag do lệnh tự viết, bỏ cái bị cấm (tối đa N). */
     private function caption(Channel $channel, array $raw): array
     {
-        $pool = collect($channel->hashtags()->pluck('name'))->keyBy(fn ($n) => Hashtag::slugFor($n));
         $hashtags = collect(SocialPost::normalizeHashtags(is_array($raw['hashtags'] ?? null) ? $raw['hashtags'] : []))
-            ->map(fn ($n) => $pool->get(Hashtag::slugFor($n)))
-            ->filter()->unique()->take((int) config('ai90.social.ai_max_hashtags'))->values()->all();
+            ->map(fn ($n) => Hashtag::slugFor($n))
+            ->reject(fn ($slug) => in_array($slug, config('ai90.social.plan_blocked_hashtags'), true)
+                || Str::contains($slug, config('ai90.social.plan_blocked_hashtag_words')))
+            ->unique()->take((int) config('ai90.social.ai_max_hashtags'))->values()->all();
 
         return [
             // Chỉ giới hạn mức hệ thống (bỏ cấu hình tối đa theo kênh 2026-11-25)

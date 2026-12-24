@@ -38,8 +38,12 @@ return [
         // Bật: người dùng thấy công tắc khi tạo bài và nút "Viết lại bằng AI". Tắt: chỉ tự nhập.
         // TIKTOK_AI_CONTENT: tên cũ, vẫn đọc để không phải sửa .env đang chạy.
         'ai_content' => (bool) env('SOCIAL_AI_CONTENT', env('TIKTOK_AI_CONTENT', false)),
-        // AI chọn tối đa số hashtag này, chỉ trong kho hashtag của shop. 4 + mã bài "#BM<id>" = 5, mức tối đa của TikTok.
+        // AI chọn tối đa số hashtag này (AI viết nội dung bài tạo tay: chỉ trong kho hashtag của kênh). 4 + mã bài "#BM<id>" = 5, mức tối đa của TikTok.
         'ai_max_hashtags' => 4,
+        // Lệnh /lap-ke-hoach tự viết hashtag theo từng bài, KHÔNG lọc theo kho của kênh (người dùng chốt 2026-12-24); chỉ bỏ
+        // hashtag chung chung (đúng tên) và hashtag có ý bán hàng (chứa chữ). So theo slug: không dấu, chữ thường.
+        'plan_blocked_hashtags' => ['phoido', 'phoidodep', 'ootd', 'outfit', 'fashion', 'thoitrangnu', 'outfitmuadong', 'giaytrend', 'giayhot'],
+        'plan_blocked_hashtag_words' => ['sale', 'muasam', 'giare', 'freeship', 'khuyenmai', 'uudai'],
         // Số ảnh đầu của bài (ảnh bìa trước) gửi cho AI xem.
         'ai_max_images' => 4,
         // Bài kẹt ở bước AI viết nội dung quá số phút này (social:sweep) thì dùng nội dung mặc định và hoàn phí.

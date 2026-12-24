@@ -165,7 +165,7 @@ class ChannelPlanTest extends TestCase
             'images' => [['ref' => $refs[0], 'text' => 'Đập hộp đi chúc Tết 🧧'], ['ref' => $refs[1]]],
             'title' => 'Đập hộp sandal trắng',
             'content' => '',
-            'hashtags' => ['giaytet2027', 'ngoaikho'],
+            'hashtags' => ['#GiàyTết2027', 'ngoaikho', 'ootd', 'SaleTet2027'],
         ], $extra);
     }
 
@@ -282,7 +282,7 @@ class ChannelPlanTest extends TestCase
         $post = $posts[0];
         $this->assertSame(SocialPostStatus::Generating, $post->status, 'Chờ content-worker dựng');
         $this->assertSame('closeup', $post->sample_key);
-        $this->assertSame(['giaytet2027'], $post->hashtags, 'Hashtag ngoài kho bị bỏ');
+        $this->assertSame(['giaytet2027', 'ngoaikho'], $post->hashtags, 'Giữ hashtag ngoài kho, bỏ hashtag chung / bán hàng');
         $this->assertSame(SocialPost::SOURCE_PLAN, $post->source);
 
         // Worker đăng bài KHÔNG còn chèn chữ; content-worker nhận nguyên liệu (bài chưa tới giờ vẫn nhận)
@@ -346,7 +346,7 @@ class ChannelPlanTest extends TestCase
             ->assertJsonPath('data.title', 'Tiêu đề mới')
             ->assertJsonPath('data.images.0.text', 'Đập hộp đi chúc Tết 🧧')
             ->assertJsonPath('data.topic', 'Chủ đề slot 0')
-            ->assertJsonPath('data.hashtags', ['giaytet2027'])
+            ->assertJsonPath('data.hashtags', ['giaytet2027', 'ngoaikho'])
             ->assertJsonPath('data.hook_from_title', false);
         // Trùng y hệt bài 1 (cùng ảnh + hook) -> 422
         $this->putJson($base, ['hook' => 'Hook 1'])->assertUnprocessable();
